@@ -1,0 +1,64 @@
+openspec/project.md
+  cc861e138a9222df 13-14,16-21,27-35,45,54,60,64,83-85,96-99
+openspec/config.yaml
+  cc861e138a9222df 14-16,18-21,25-30,38-48,50-51,65,73
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.1.20",
+  "base_commit_sha": "ac07aeb0ccbd1e4e26ffd1918a1efdb5723b668b",
+  "prompts": {
+    "15d360604b3b0166": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "70e746e8-d064-4f27-a40c-94ee4ba0b414",
+        "model": "gemini-3.8-flash-tiered"
+      },
+      "human_author": "TsinHzl <tsinhzl@icloud.com>",
+      "messages": [],
+      "total_additions": 101,
+      "total_deletions": 0,
+      "accepted_lines": 314,
+      "overriden_lines": 0
+    },
+    "727a034631d893bc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b21ef64-018e-4920-b120-4eb738c5fbbc",
+        "model": "glm_for_coding"
+      },
+      "human_author": "TsinHzl <tsinhzl@icloud.com>",
+      "messages": [],
+      "total_additions": 15,
+      "total_deletions": 2,
+      "accepted_lines": 15,
+      "overriden_lines": 0
+    },
+    "afd1efd224a5e525": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "febf42ac-8f9e-42db-a122-c29d6622120a",
+        "model": "deepseek-v4.1-flash-1017"
+      },
+      "human_author": "TsinHzl <tsinhzl@icloud.com>",
+      "messages": [],
+      "total_additions": 712,
+      "total_deletions": 90,
+      "accepted_lines": 647,
+      "overriden_lines": 0
+    },
+    "cc861e138a9222df": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "874516d7-a706-489d-bc91-8800afe45081",
+        "model": "glm-5.4"
+      },
+      "human_author": "TsinHzl <tsinhzl@icloud.com>",
+      "messages": [],
+      "total_additions": 56,
+      "total_deletions": 17,
+      "accepted_lines": 56,
+      "overriden_lines": 0
+    }
+  }
+}
