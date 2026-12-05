@@ -1,0 +1,36 @@
+CLAUDE.md
+  cc861e138a9222df 12,30,32-34,37,62,66-73,77-81
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.1.20",
+  "base_commit_sha": "e3374f3c585faced5efbc0e14163d0eff125de16",
+  "prompts": {
+    "afd1efd224a5e525": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "febf42ac-8f9e-42db-a122-c29d6622120a",
+        "model": "deepseek-v4.1-flash-1017"
+      },
+      "human_author": "TsinHzl <tsinhzl@icloud.com>",
+      "messages": [],
+      "total_additions": 712,
+      "total_deletions": 90,
+      "accepted_lines": 647,
+      "overriden_lines": 0
+    },
+    "cc861e138a9222df": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "874516d7-a706-489d-bc91-8800afe45081",
+        "model": "glm-5.4"
+      },
+      "human_author": "TsinHzl <tsinhzl@icloud.com>",
+      "messages": [],
+      "total_additions": 20,
+      "total_deletions": 8,
+      "accepted_lines": 20,
+      "overriden_lines": 0
+    }
+  }
+}
