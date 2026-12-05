@@ -9,6 +9,7 @@ npm test                                          # 全量测试（node:test）
 node --test "test/thinking-text.test.mjs"         # 运行单个测试文件
 node --test --test-name-pattern="历史剥离" test/thinking-text.test.mjs  # 按名称过滤
 node bin/claude-proxy.js                          # 不经 npm link 直接运行 CLI
+./install.sh                                      # npm link 注册全局 cc-proxy / claude-proxy 并验证
 ```
 
 环境要求 Node.js ≥ 18（ESM，零运行时依赖，仅用 `node:http`/`node:https`/`child_process` 等）。无 lint / build 步骤。
@@ -26,13 +27,14 @@ bin/claude-proxy.js   CLI 入口：--version / --setting / 起代理 → 注入 
         │
 src/proxy.js          HTTP 代理核心：请求/响应改写、SSE 事件级处理
   ├─ src/upstream.js          上游地址解析（ANTHROPIC_BASE_URL 或官方 API）与转发
-  ├─ src/base-url-match.js    定向匹配原语（base URL 规范化 + 命中判定；Set 形态供 usageScale，
+  ├─ src/base-url-match.js    定向匹配原语：normalizeBaseUrl 规范化 + origin 相等且路径段前缀命中；
   │                            条目形态 buildBaseUrlTargetEntries / resolveBaseUrlTargetValue 供
-  │                            effortOverride 取条目档位、forwardSuggestionMode 取转发策略，含
-  │                            规范串去重与路径长度降序）
+  │                            usageScale / effortOverride / forwardSuggestionMode 三特性共用（规范串
+  │                            去重保留首项、路径长度降序即最长前缀优先）；Set 形态
+  │                            buildBaseUrlTargetSet / isBaseUrlTargetHit 无生产调用方，仅测试引用
   ├─ src/upstream-breaker.js  上游熔断器（连续失败≥3 → open 跳过 → 30s 冷却 half-open 探测恢复）
   ├─ src/upstream-health.js   上游健康统计（滚动窗口成功率）→ ~/.cc-proxy/runtime/upstream-health.json
-  ├─ src/thinking-text.js     thinking→text 流式改写（核心特性）
+  ├─ src/thinking-text.js     thinking→text 流式改写（核心特性）+ 历史剥离；流式 dim 文本预览，块结束同 index 回写原生 thinking 块
   ├─ src/suggestion-mode.js   [SUGGESTION MODE 请求识别与空响应拦截
   ├─ src/system-prompt.js     system 字段捕获（落盘 captured-system-prompt.json）与覆写（string/blocks 双形态）
   ├─ src/usage.js             token 用量提取 → ~/.cc-proxy/usage.json（按天）
@@ -57,16 +59,26 @@ src/settings.js       ~/.cc-proxy/config.json 读写（缺失/损坏回退默认
                       规范串去重）
 ```
 
-数据流：UA 匹配 `claude-cli`/`claude-code` 的 SSE 流中，thinking 块被改写为 `> 💭 Thinking` dim blockquote 文本流（移植自 agy-cc-proxy）；多轮请求中已渲染的历史思考文本在转发前剥离，防止上下文膨胀。非 CC 客户端、非 SSE、非 message JSON 流量一律原样透传。
+数据流（仅 UA 匹配 `claude-cli`/`claude-code`）：SSE 流中每个 thinking 块边到达边改写为 dim 文本增量（header `💭 Thinking` + 逐行 dim 文本 + 时长行 `💭 Thought for Xs`），块结束时在同一 index **回写为原生 thinking 块**（`content_block_start(thinking)` → 完整 `thinking_delta` + `signature_delta` → 原 `content_block_stop`），CC 据此清空底部流式预览并落地为默认折叠的 `Thought for Xs`。请求侧转发前剥离历史消息中已渲染的思考文本，并丢弃无有效 `signature` 的 thinking 块（防第三方网关回传触发签名校验错误）。非 CC 客户端、非 SSE、非 message JSON、错误响应一律原样透传；其中非 CC UA 也不计入 usage 与会话延迟（仍进上游健康与最近请求）。
 
 多上游选路（`upstream.js` + `upstream-health.js` + `upstream-breaker.js` 协同）：候选 = 主上游 + `config.upstreams`；同上游仅对 502/503/529 重试（1s/2s/4s），429/500 立即切换；健康样本 ≥3 才按「成功率降序、TTFT p50 升序」重排，样本不足保持配置序；全部熔断时忽略熔断按原序尝试（熔断非最终否决）。
 
-`DEFAULT_CONFIG`（`src/settings.js`）中最易踩的默认值：`effortOverride` **默认开启且为 high**（不改配置也会改写请求体 effort）；`thinkingAsText` 默认 true、`forwardSuggestionMode` 默认 false（拦截建议请求回空响应）；`usageScale` / `systemPromptOverride` / `alerts` 默认关闭。三特性共用的 `baseUrls` 定向列表，空 = 全局生效。
+跨模块契约（改 `proxy.js` / `upstream.js` / `thinking-text.js` 前必读）：
+
+- **targets 条目**（`proxy.js` → `forwardRequestWithRetry`）：`{ target, headers?, name?, base?, body? }` 有序数组。`body` 是该上游专属请求体——Effort 定向覆写按命中档位惰性序列化并记忆化（同档位只序列化一次；赋值 → 序列化 → 入缓存必须连续，多档位共用同一 parsed 对象），缺省回退原始 body。`base` 是规范化完整 base（不含请求 path），failover 后定向特性据 `onFailover` 的目标条目重新判定。
+- **定向三态**：`resolveBaseUrlTargetValue` 返回 `undefined`（未命中）/ `null`（命中但条目未指定值）/ 值，三者必须可区分；列表为空或全非法 → 条目表为 `null` = 全局生效。配置写入侧与代理侧的 URL 必须同经 `normalizeBaseUrl`，否则永不命中。
+- **选路两步**：`orderTargets` 只排序、无副作用（供 Suggestion Mode 拦截判定「首个上游」）；`finalizeTargets` 承担 half-open `probe()` 副作用。probe 被并发占用时实际服务上游可能后移，拦截判定与定向缩放均须按真实上游复核。
+- **记账口径**：上游响应头到达即记健康成功样本；仅 `FAILOVER_STATUS`（429/500/502/503/529）对熔断器记败；同一请求同一上游只记一次失败；连接级失败补计分母。
+
+`DEFAULT_CONFIG`（`src/settings.js`）中最易踩的默认值：`effortOverride` **默认开启且为 high**（不改配置也会改写请求体 `effort` 与 `output_config.effort`）；`thinkingAsText` 默认 true、`forwardSuggestionMode` 默认 false（拦截建议请求回空响应）；`usageScale` / `systemPromptOverride` / `alerts` 默认关闭。三特性各自的 `baseUrls` 定向列表语义同构，空 = 全局生效。`thinkingWindow` 是滚动窗口方案的遗留字段：仍读写与校验，但代理管道不消费。
 
 ## Critical invariants
 
-- **thinking→text 渲染格式必须与 agy-cc-proxy `src/cloudcode/thinking-text-streamer.js` 逐字节兼容**（header 行 + `\n> ...` dim 行、空行跳过、末行无尾随换行）。永远不输出 ANSI 光标控制码（滚动窗口方案因与 Claude Code Ink 渲染器不兼容已废弃）。
-- **不参与 thinking 转换的流量必须原样透传**：非 message JSON、错误响应、非 SSE、非 CC UA。
+- **thinking→text 渲染格式派生自 agy-cc-proxy `src/cloudcode/thinking-text-streamer.js`，改动前先对照**：header `\x1b[2m💭 Thinking\x1b[0m`，其后每行**换行前置** `\n\x1b[2m<line>\x1b[0m`（无 `> ` 前缀——会让 CC 渲染出左侧引用竖线），空行跳过；时长行之后**必须**跟一个 `\n`（否则 CC recap 把它与正文拼成同一行）。当前 dim、旧 `> ` blockquote、legacy marker 三种历史格式的剥离正则都要保留在 `stripThinkingTextHistory`，否则旧会话历史无法剥离。永远不输出 ANSI 光标控制码（滚动窗口方案因与 Claude Code Ink 渲染器不兼容已废弃）。
+- **块结束后的原生 thinking 回写不可省略**：同 index 的 `content_block_start(thinking)` → `thinking_delta`（+`signature_delta`）→ `content_block_stop` 依赖 CC 流式状态机行为。`ping` 事件透传但绝不能重置块跟踪状态（否则 signature_delta / stop 成为孤儿事件，表现为「请求成功但收不到回复」）。
+- **不参与 thinking 转换的流量必须原样透传**：非 message JSON、错误响应、非 SSE、非 CC UA；仅在确实改写 body 时重序列化，并删 `transfer-encoding`、重算 `content-length`（SSE 路径删 `content-length`）。
+- **usage 双轨**：`usageScale` 只作用于写向客户端的值；本地统计、健康、延迟、计费一律用缩放前真实值。
+- **每请求热路径的任何失败必须静默降级**（回退原样透传），绝不中断或阻塞代理流量；未启用的特性不得引入额外解析或 IO。
 - **代理内部日志默认静默**（`src/logger.js`）。任何 stdout/stderr 输出都会经 stdio 继承泄漏进 Claude Code 的 Ink UI。调试用 `CC_PROXY_LOG=1`（stderr）与 `CC_PROXY_DEBUG=1`（请求日志落盘）。
 - 设置页安全链：Host 校验 → Origin 校验 → 一次性 bootstrap nonce（30s/256 容量）→ token；仅监听 127.0.0.1。改动认证链时须保持 token 不进 URL/终端输出。
 - 配置写入使用同目录临时文件 + rename 原子替换，新文件 mode 0600、更新保留原 mode。
