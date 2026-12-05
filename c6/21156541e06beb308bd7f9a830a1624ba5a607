@@ -1,0 +1,25 @@
+openspec/config.yaml
+  cc861e138a9222df 14-16,18-21,25-30,38-48,50-51,65,73
+openspec/project.md
+  cc861e138a9222df 13-14,16-21,27-35,45,54,60,64,83-85,96-99
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.1.20",
+  "base_commit_sha": "c621156541e06beb308bd7f9a830a1624ba5a607",
+  "prompts": {
+    "cc861e138a9222df": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "874516d7-a706-489d-bc91-8800afe45081",
+        "model": "glm-5.4"
+      },
+      "human_author": "TsinHzl <tsinhzl@icloud.com>",
+      "messages": [],
+      "total_additions": 56,
+      "total_deletions": 17,
+      "accepted_lines": 56,
+      "overriden_lines": 0
+    }
+  }
+}
