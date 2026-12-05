@@ -11,13 +11,23 @@ context: |
   Package manager: npm（全局 bin claude-proxy / cc-proxy 走 npm link；无 build、无 lint）
   Architecture: local transparent proxy for Claude Code. Anthropic Messages API in,
   forwarded to upstream (ANTHROPIC_BASE_URL or https://api.anthropic.com). SSE responses
-  pass through an event-level thinking→text transformer (ported from agy-cc-proxy).
+  pass through an event-level thinking→text transformer (derived from agy-cc-proxy: each
+  thinking block streams as dim text, then the same index is rewritten back to a native
+  thinking block with signature at block stop).
   CLI bin `claude-proxy`/`cc-proxy` starts the proxy then spawns `claude` with injected env.
-  Request-side rewrites（仅 CC UA）：thinking 历史剥离 / effort 覆写 / system prompt 捕获与覆写 /
-  Suggestion Mode 拦截；response-side：thinking→text、usage 提取、usage 展示缩放。
+  Request-side rewrites（仅 CC UA）：thinking 历史剥离（含丢弃无 signature 的 thinking 块）/
+  effort 覆写 / system prompt 捕获与覆写 / Suggestion Mode 拦截；response-side：thinking→text
+  预览 + 回写原生块、usage 提取、usage 展示缩放。非 CC UA 不计入 usage 与会话延迟
+  （仍进上游健康与最近请求）。
   Multi-upstream failover（upstream.js + upstream-health.js + upstream-breaker.js）：
   primary + config.upstreams；同上游仅 502/503/529 重试（1s/2s/4s），429/500 立即切换；
   健康样本 ≥3 才按成功率降序 / TTFT p50 升序重排；全部熔断时按配置序兜底（熔断非最终否决）。
+  Cross-module contracts（proxy.js ↔ upstream.js ↔ base-url-match.js）：targets 条目
+  `{ target, headers?, name?, base?, body? }`——`body` 为该上游专属请求体（Effort 定向按命中
+  档位惰性序列化并记忆化，failover 后新上游取自己档位的体），`base` 为规范化完整 base（不含
+  请求 path）；定向三态 resolveBaseUrlTargetValue → undefined 未命中 / null 命中未指定值 / 值，
+  条目表为 null = 列表为空或全非法 = 全局生效；选路分两步：orderTargets 只排序无副作用，
+  finalizeTargets 承担 half-open probe 副作用，实际服务上游变化时拦截 / 缩放判定须复核。
   Settings: ~/.cc-proxy/config.json 启动读取一次（切换需下次会话生效）；`cc-proxy --setting`
   本地 Web 页，127.0.0.1 + Host → Origin → 一次性 nonce → token。
   Source layout: bin/ = CLI 入口与设置页；src/ = 代理管道模块（一文件一职责）；
@@ -25,10 +35,20 @@ context: |
   Test framework: node:test（`npm test`）；无 mock 框架，通过工厂参数注入假依赖 + 真实 http server
   Target platform: server（macOS / Linux / Windows，Node ≥ 18）
   Critical invariants:
-    - thinking→text rendering format MUST stay byte-compatible with agy-cc-proxy
-      `src/cloudcode/thinking-text-streamer.js` (header line + `\n> ...` dim lines,
-      blank lines skipped, no trailing newline). No ANSI cursor control codes are
+    - thinking→text rendering format is derived from agy-cc-proxy
+      `src/cloudcode/thinking-text-streamer.js`; consult it before changing. Current
+      format: header `\x1b[2m💭 Thinking\x1b[0m`, then each line `\n\x1b[2m<line>\x1b[0m`
+      (NO `> ` prefix — it renders a quote bar in Claude Code), blank lines skipped;
+      duration line `\x1b[2m💭 Thought for Xs\x1b[0m` MUST be followed by one `\n`
+      (otherwise Claude Code's recap joins it with the answer). At block stop the same
+      index MUST be rewritten back to a native thinking block (content_block_start(thinking)
+      → thinking_delta + signature_delta → content_block_stop) — Claude Code's streaming
+      state machine depends on it. `ping` events pass through but never reset block
+      tracking. All three history formats (current dim, legacy `> ` blockquote, legacy
+      marker) MUST stay in stripThinkingTextHistory. No ANSI cursor control codes are
       ever emitted (the former rolling-window extension was retired)
+    - usageScale only scales client-visible usage; local stats / health / latency / cost
+      always use pre-scale upstream values
     - Non-message JSON responses, error responses, and non-SSE traffic not
       participating in thinking conversion must pass through unmodified
     - SSE events unrelated to thinking blocks must pass through unmodified
@@ -42,7 +62,7 @@ rules:
   specs:
     - 需求一律用「The system SHALL …」句式，并同时写明**不做**的边界（哪些流量/字段原样透传）
     - usage 类需求须区分「客户端可见值」与「内部统计真实值」，说明缩放只作用于哪一侧
-    - 定向特性（baseUrls）须复用 base-url-match 语义：空列表 = 全局生效、多条命中取路径最具体（更长）、规范串去重保留首项、未命中回退全局值
+    - 定向特性（baseUrls）须复用 base-url-match 条目形态语义：空列表 = 全局生效、多条命中取路径最具体（更长）、规范串去重保留首项、未命中回退全局值；三态（未命中 / 命中未指定值 / 值）须可区分。Set 形态（buildBaseUrlTargetSet / isBaseUrlTargetHit）为无生产调用方的遗留导出，不得新增调用
     - 明确生效时机（启动时读取一次 vs 即时落盘），涉及重启生效的须在 Purpose 中点名
     - 容错要求写成显式回退：配置缺失/损坏/字段非法 → 回退默认值且不抛异常
   tasks:
@@ -50,6 +70,7 @@ rules:
     - 触及响应管道的任务必须包含「非 CC UA / 非 SSE / 错误响应原样透传」的回归断言
     - 任务清单首行标注 `## 状态：`（IN_PROGRESS / DONE），完成后同步 README 中英双版
     - 交付前跑全量 `npm test`；Node 25.x 挂起时改用 `node --test --test-timeout=15000 "test/"*.test.mjs`
+    - 行为级变更须同步对应 `openspec/specs/<capability>/spec.md`（归档前核对 Requirement 与实现一致）
   design:
     - 零运行时依赖优先：新增能力先看 Node 内置模块（可选能力用动态 import 探测 + 降级，如 node:sqlite）
     - 热路径（每请求执行）的任何失败必须静默降级，绝不中断或阻塞代理流量
