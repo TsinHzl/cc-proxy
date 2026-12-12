@@ -1,6 +1,7 @@
 // 设置页 HTML 渲染：样式常量、内联脚本与组装函数。
 // 脚本状态机：初始 disabled → bootstrap+load+lease 全成功后启用 → PATCH 期间禁用
 // → 成功采权威快照 / 失败回滚 → 租约断开后保持禁用（setDisabled 由状态派生）。
+import { OPENAI_HTML, OPENAI_SCRIPT } from './settings-page-openai.js';
 import { USAGE_BOARD_SCRIPT } from './settings-page-usage.js';
 import { HEALTH_BOARD_SCRIPT } from './settings-page-health.js';
 import { RECENT_REQUESTS_SCRIPT } from './settings-page-recent-requests.js';
@@ -222,6 +223,7 @@ const PAGE_BODY = `
             <textarea id="systemPromptOverridePrompt" aria-label="自定义系统提示词" disabled spellcheck="false"></textarea>
         </div>
     </section>
+` + OPENAI_HTML + `
     <p class="section-title">用量看板（近 30 天）</p>
     <section class="card usage-card" aria-label="用量看板">
         <div id="usageBoard" aria-live="polite">
@@ -259,6 +261,7 @@ const PAGE_SCRIPT = `
     const switchFields = [
         'forwardSuggestionMode',
         'thinkingAsText',
+        'openaiAdapterEnabled',
         'effortOverrideEnabled',
         'systemPromptOverrideEnabled',
         'usageScaleEnabled'
@@ -266,6 +269,8 @@ const PAGE_SCRIPT = `
     // 所需禁用的全部控件（开关 + 档位/模板下拉 + 提示词输入框 + 比例输入）。
     const controls = [
         ...switchFields,
+        'openaiAdd',
+        'openaiSave',
         'effortOverrideLevel',
         'systemPromptTemplate',
         'systemPromptOverridePrompt',
@@ -448,10 +453,15 @@ const PAGE_SCRIPT = `
         }
         // 动态列表行不在 controls 静态数组中，随状态派生同步禁用。
         syncTargetListControls(effective);
+        syncOpenaiControls(effective);
     }
 
     function applySettings(data) {
         for (const key of switchFields) {
+            if (key === 'openaiAdapterEnabled') {
+                document.getElementById(key).checked = data.openaiAdapter.enabled;
+                continue;
+            }
             const value = key === 'effortOverrideEnabled'
                 ? data.effortOverride?.enabled
                 : key === 'systemPromptOverrideEnabled'
@@ -473,6 +483,7 @@ const PAGE_SCRIPT = `
             = data.usageScale?.ratio ?? 1;
         // 定向列表以权威数据重建（加载 / 保存成功 / 非法回滚共用）。
         renderTargetLists(data);
+        renderOpenaiRules(data.openaiAdapter.baseUrls);
         // 程序化回填不触发 input 事件：复位模板选中并同步下拉为默认 CC官方。
         selectedTemplate = '';
         syncTemplateSelect();
@@ -488,6 +499,7 @@ const PAGE_SCRIPT = `
                 baseUrls: targetListBases.forwardSuggestionMode
             },
             thinkingAsText: data.thinkingAsText,
+            openaiAdapter: data.openaiAdapter ?? { enabled: false, baseUrls: [] },
             effortOverride: {
                 enabled: data.effortOverride?.enabled,
                 level: data.effortOverride?.level,
@@ -582,7 +594,8 @@ const PAGE_SCRIPT = `
         input.addEventListener('change', async () => {
             const requestedValue = input.checked;
             // 嵌套字段对应的 API key；顶层布尔 key 保持原名。
-            const apiKey = key === 'effortOverrideEnabled'
+            const apiKey = key === 'openaiAdapterEnabled' ? 'openaiAdapter.enabled'
+                : key === 'effortOverrideEnabled'
                 ? 'effortOverride.enabled'
                 : key === 'systemPromptOverrideEnabled'
                     ? 'systemPromptOverride.enabled'
@@ -751,7 +764,7 @@ const PAGE_SCRIPT = `
         return response.body;
     }
 
-` + buildTargetListScript(TARGET_LISTS) + USAGE_BOARD_SCRIPT + HEALTH_BOARD_SCRIPT + RECENT_REQUESTS_SCRIPT + `
+` + buildTargetListScript(TARGET_LISTS) + OPENAI_SCRIPT + USAGE_BOARD_SCRIPT + HEALTH_BOARD_SCRIPT + RECENT_REQUESTS_SCRIPT + `
 
     async function initialize() {
         await bootstrap();

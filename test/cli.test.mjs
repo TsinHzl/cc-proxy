@@ -57,7 +57,11 @@ test('direct execution returns false for a different entry', () => {
     }), false);
 });
 
-test('normal startup injects both persisted proxy settings', async () => {
+test('normal startup injects proxy settings but does not pass adapter keys to Claude', async (t) => {
+    const name = 'CC_PROXY_OPENAI_KEY_TEST_' + process.pid;
+    process.env[name] = 'fixture';
+    t.after(() => { delete process.env[name]; });
+    const openaiAdapter = { enabled: true, baseUrls: [] };
     let proxyOptions = null;
     let spawnOptions = null;
     const server = new EventEmitter();
@@ -71,6 +75,7 @@ test('normal startup injects both persisted proxy settings', async () => {
     await main({
         argv: ['node', BIN],
         readSettings: () => ({
+            openaiAdapter,
             forwardSuggestionMode: true,
             thinkingAsText: false,
             effortOverride: { enabled: true, level: 'medium' },
@@ -86,6 +91,9 @@ test('normal startup injects both persisted proxy settings', async () => {
         }
     });
 
+    assert.deepEqual(proxyOptions.openaiAdapter, openaiAdapter);
+    assert.equal(spawnOptions.env[name], undefined);
+    assert.equal(process.env[name], 'fixture');
     assert.equal(proxyOptions.forwardSuggestionMode, true);
     assert.equal(proxyOptions.thinkingAsText, false);
     assert.deepEqual(proxyOptions.effortOverride, { enabled: true, level: 'medium' });

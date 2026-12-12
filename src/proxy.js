@@ -1,4 +1,7 @@
 import http from 'node:http';
+import { createOpenaiRouter } from './openai-routing.js';
+import { encodeRequest, decodeMessage, normalizeUsage } from './openai-messages.js';
+import { openaiEvents } from './openai-stream.js';
 import { forwardRequestWithRetry, resolveUpstream, FAILOVER_STATUS } from './upstream.js';
 import { logger } from './logger.js';
 import {
@@ -181,8 +184,70 @@ function createEventIterator(upstreamRes) {
     };
 }
 
+function adapterError(res, status, message) {
+    if (res.destroyed || res.writableEnded) return;
+    const type = status === 400 ? 'invalid_request_error' : status === 401 ? 'authentication_error'
+        : status === 429 ? 'rate_limit_error' : 'api_error';
+    const error = { type: 'error', error: { type, message } };
+    if (res.headersSent) return res.end(serializeEvent(error));
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(error));
+}
+
+function adaptTarget(route, entry, source) {
+    const target = route(entry, source?.model);
+    if (!target?.adapter) return target;
+    try {
+        const body = Buffer.from(JSON.stringify(encodeRequest(source, target.adapter)));
+        return { ...target, body };
+    } catch {
+        // 不可表示的内容只能尝试其他合格目标，绝不换回客户端原始请求。
+        return null;
+    }
+}
+
+async function replyOpenai(upstream, res, adapter, source, ratio) {
+    const state = { ...adapter };
+    const cancel = () => upstream.destroy();
+    res.once('close', cancel);
+    try {
+        const status = upstream.statusCode;
+        if (status < 200 || status >= 300) {
+            upstream.destroy();
+            adapterError(res, status >= 400 ? status : 502, `OpenAI upstream HTTP ${status}`);
+            return null;
+        }
+        const sse = upstream.headers['content-type']?.includes('text/event-stream') ?? false;
+        if (sse !== (source.stream === true)) throw new Error('Stream mismatch');
+        if (sse) {
+            res.writeHead(200, { 'content-type': 'text/event-stream' });
+            const events = openaiEvents(upstream, state, source.model);
+            for await (const event of events) {
+                if (res.destroyed) throw new Error('Client disconnected');
+                await writeEvent(res, ratio === null ? event : scaleUsageInEvent(event, ratio));
+            }
+            res.end();
+        } else {
+            const chunks = [];
+            for await (const chunk of upstream) chunks.push(chunk);
+            const raw = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            const msg = decodeMessage(raw, adapter.protocol, source.model);
+            state.actualUsage = normalizeUsage(raw.usage);
+            state.model = raw.model || state.model;
+            const out = JSON.stringify(ratio === null ? msg : scaleUsageInMessageJson(msg, ratio));
+            res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(out) });
+            res.end(out);
+        }
+        return { model: state.model, usage: extractUsage(state.actualUsage) };
+    } finally {
+        res.off('close', cancel);
+        if (!upstream.complete) upstream.destroy();
+    }
+}
+
 export function createProxyServer({
     baseUrlEnv,
+    openaiAdapter,
     usageTracker,
     latencyTracker = createLatencyTracker(),
     debugLog,
@@ -197,6 +262,7 @@ export function createProxyServer({
     requestLog = null,
     upstreamBreaker = null
 } = {}) {
+    const routeOpenai = createOpenaiRouter(openaiAdapter);
     // 备用上游启动时解析一次并固定（不热加载）：baseUrl 复用主上游的
     // resolveUpstream 语义取 base 路径前缀，请求侧再拼接实际 path；
     // headers/name 逐项透传给转发层。
@@ -345,7 +411,7 @@ export function createProxyServer({
     // 名额，供 Suggestion Mode 判定「首个实际选中上游」；但内部 isOpen 会惰性
     // 推进 open→half-open 状态机，不可当纯函数并发复用），finalizeTargets
     // 承担 probe 副作用（原行为）。
-    const orderTargets = (req, target) => {
+    const orderTargets = (req, target, source) => {
         const primaries = [{ target, headers: undefined, name: undefined,
             base: primaryBase }];
         const backups = failoverBases.map((f) => ({
@@ -356,13 +422,17 @@ export function createProxyServer({
             // 定向特性共用的完整 base（不含请求 path）。
             base: f.base
         }));
-        const ordered = [...primaries, ...backups];
+        const all = [...primaries, ...backups];
+        const ordered = routeOpenai
+            ? all.map((entry) => adaptTarget(routeOpenai, entry, source)).filter(Boolean) : all;
+        if (!ordered.length) return null;
         if (!breaker || !backups.length) {
             return { ordered, primaryLabel: null, primaryOpen: false, allowed: null };
         }
 
         const labelOf = (e) => e.name || e.target.host;
-        const primaryLabel = labelOf(primaries[0]);
+        const [primary, ...remaining] = ordered;
+        const primaryLabel = labelOf(primary);
         const healthById = new Map(
             (upstreamHealth?.getHealthSnapshot()?.upstreams ?? []).map((u) => [u.id, u])
         );
@@ -370,10 +440,10 @@ export function createProxyServer({
         const primaryOpen = breaker.isOpen(primaryLabel);
         let sorted;
         if (!primaryOpen) {
-            sorted = [primaries[0], ...rankBackups(backups, healthById)];
+            sorted = [primary, ...rankBackups(remaining, healthById)];
         } else {
-            const ranked = rankBackups(backups, healthById);
-            sorted = [...ranked, primaries[0]];
+            const ranked = rankBackups(remaining, healthById);
+            sorted = [...ranked, primary];
         }
         const openLabels = new Set(
             sorted.filter((e) => breaker.isOpen(labelOf(e))).map(labelOf)
@@ -417,6 +487,7 @@ export function createProxyServer({
             // parsedBody = 可解析且 Effort 覆写启用时的解析对象（按档位序列化的源），
             // 为 null（未启用 / 非 JSON）时走单体路径，与既有行为逐字节一致。
             let parsedBody = null;
+            let source = null;
             if (isClaudeCode && bodyBuffer.length) {
                 try {
                     const parsed = JSON.parse(bodyBuffer.toString('utf8'));
@@ -451,6 +522,10 @@ export function createProxyServer({
                     // 异常将逃逸至 claude-proxy 的 uncaughtException 处理器并
                     // process.exit(1) 杀死代理。数组一并拦下：即便不抛错，
                     // JSON.stringify 也会丢弃非索引属性使覆写静默失效。
+                    if (routeOpenai && req.method === 'POST' && req.url.split('?')[0] === '/v1/messages'
+                        && Array.isArray(parsed?.messages) && typeof parsed.model === 'string') {
+                        source = parsed;
+                    }
                     if (effortOverride?.enabled
                         && parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
                         parsedBody = parsed;
@@ -466,7 +541,13 @@ export function createProxyServer({
             // 空响应，不转发上游、零 usage 统计、零 debug 日志。includes 预筛
             // 避免主对话请求双重全量 JSON.parse；全局放行且无定向列表时必然
             // 放行，跳过解析（与旧版开关的性能口径一致）。
-            const targetOrder = orderTargets(req, target);
+            const targetOrder = orderTargets(req, target, source);
+            if (!targetOrder) {
+                adapterError(res, 400, source
+                    ? 'No eligible upstream: check protocol, key, model mapping and supported message blocks'
+                    : 'No native upstream for this request');
+                return;
+            }
             const needsSuggestionEval = !suggestionEnabled || suggestionTargets !== null;
             let suggestionPayload = null;
             if (isClaudeCode && needsSuggestionEval
@@ -524,6 +605,7 @@ export function createProxyServer({
                 };
                 const globalLevel = effortOverride.level;
                 targets = targets.map((entry) => {
+                    if (entry.adapter) return entry;
                     // 三态：undefined 未命中 / null 命中但未指定档位 → 回退全局
                     // level（与 Suggestion Mode「未命中继承全局」一致）；档位值 →
                     // 该档位。空列表（effortTargets 为 null）→ 全局 level。
@@ -600,7 +682,7 @@ export function createProxyServer({
                     ...overrides
                 });
             };
-            forwardRequestWithRetry(req, body, targets, (upstreamRes) => {
+            forwardRequestWithRetry(req, body, targets, (upstreamRes, _body, entry) => {
                 const contentType = upstreamRes.headers['content-type'] || '';
                 const responseIsSse = contentType.includes('text/event-stream');
                 // 定向缩放：本请求最终命中上游的生效比例。未命中条目 / 命中但
@@ -632,6 +714,23 @@ export function createProxyServer({
                 if (statusCodeFails && !probedThisRequest.has(activeUpstreamId)) {
                     probedThisRequest.add(activeUpstreamId);
                     breaker?.recordFailure(activeUpstreamId);
+                }
+
+                if (entry.adapter) {
+                    void replyOpenai(upstreamRes, res, entry.adapter, source, effectiveScaleRatio)
+                        .then((result) => {
+                            if (result?.usage) usage?.record(result.usage, result.model);
+                            recordLatency(upstreamRes.statusCode);
+                            recordRequestLog({ statusCode: upstreamRes.statusCode, model: result?.model });
+                            dbg.requestEnd(logStream, upstreamRes.statusCode, requestStartedAt);
+                        }).catch(() => {
+                            if (!res.destroyed) recordUpstreamHealth(false);
+                            adapterError(res, 502, 'Invalid or interrupted OpenAI response');
+                            recordLatency(0);
+                            recordRequestLog({ statusCode: null });
+                            dbg.requestEnd(logStream, 502, requestStartedAt);
+                        });
+                    return;
                 }
 
                 // Non-CC clients: everything verbatim.
@@ -775,6 +874,7 @@ export function createProxyServer({
                     error: { type: 'api_error', message: `upstream request failed: ${err.message}` }
                 }));
             }, {
+                clientResponse: res,
                 isClientGone: () => res.destroyed || res.writableEnded,
                 // 故障转移埋点：切换事件（时间+原因）入环形缓冲，后续样本归属新上游。
                 onFailover: (from, to, reason, toEntry) => {
@@ -783,9 +883,8 @@ export function createProxyServer({
                     // 先于 upstreamHealth 早退更新，确保未注入健康统计时
                     // 缩放判定仍跟随实际命中上游。
                     if (toEntry?.base) activeUpstreamBase = toEntry.base;
-                    if (!upstreamHealth) return;
-                    upstreamHealth.recordFailover(from, to, reason);
                     activeUpstreamId = to;
+                    upstreamHealth?.recordFailover(from, to, reason);
                 },
                 // 熔断记败：请求从 from 切走（onFailover 前触发）。同一上游同一
                 // 请求内只记一次，防止同上游重试路径多次累加。

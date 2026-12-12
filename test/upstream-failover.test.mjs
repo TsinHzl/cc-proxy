@@ -46,6 +46,35 @@ function send(targets, options = {}, body = Buffer.from('{}')) {
     });
 }
 
+test('adapter: failover replaces all credentials and reports the actual entry', async (t) => {
+    const first = await startMockUpstream((req, res) => { res.writeHead(429); res.end(); });
+    const next = await startMockUpstream((req, res) => res.end('{}'));
+    t.after(() => { first.close(); next.close(); });
+    const entries = [first, next].map((server, i) => ({
+        target: target(server.address().port),
+        adapter: { protocol: i ? 'responses' : 'chat' },
+        headers: { authorization: 'Bearer fixture-' + i, 'content-type': 'application/json' },
+        body: Buffer.from(JSON.stringify({ model: 'm' + i }))
+    }));
+    const req = { method: 'POST', headers: { 'x-api-key': 'client', cookie: 'client',
+        authorization: 'Bearer client', 'anthropic-version': 'test' } };
+    const served = await new Promise((resolve, reject) => {
+        forwardRequestWithRetry(req, Buffer.from('{}'), entries, (res, body, entry) => {
+            res.resume();
+            res.on('end', () => resolve(entry));
+        }, reject);
+    });
+    assert.equal(served, entries[1]);
+    for (const [i, server] of [first, next].entries()) {
+        const headers = server.lastHeaders();
+        assert.equal(headers.authorization, 'Bearer fixture-' + i);
+        assert.equal(headers['x-api-key'], undefined);
+        assert.equal(headers.cookie, undefined);
+        assert.equal(headers['anthropic-version'], undefined);
+        assert.equal(server.lastBody(), JSON.stringify({ model: 'm' + i }));
+    }
+});
+
 test('fails over to backup after primary exhausts 503 retries', async () => {
     let failoverEvents = null;
     let failoverEntry = null;

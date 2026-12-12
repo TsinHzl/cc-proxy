@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runSettingsMenu } from '../bin/settings-cli.js';
-import { readConfig, writeConfig } from '../src/settings.js';
+import { DEFAULT_CONFIG, readConfig, writeConfig } from '../src/settings.js';
 
 function tmpDir(t) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-proxy-settings-cli-'));
@@ -31,7 +31,7 @@ async function driveMenu(t, dir, keys) {
 test('settings menu: shows config path and exits without changes (esc)', async (t) => {
     const dir = tmpDir(t);
     const { config, output } = await driveMenu(t, dir, ['esc']);
-    assert.deepEqual(config, { thinkingWindow: { enabled: false, lines: 10 }, forwardSuggestionMode: { enabled: false, baseUrls: [] }, thinkingAsText: true, effortOverride: { enabled: true, level: 'high', baseUrls: [] }, systemPromptOverride: { enabled: false, prompt: '' }, usageScale: { enabled: false, ratio: 1, baseUrls: [] }, alerts: { dailyTokens: 0, dailyCost: 0 }, usageAlert: { warnThreshold: 0.8, limitThreshold: 1 }, models: {}, upstreams: [] });
+    assert.deepEqual(config, DEFAULT_CONFIG);
     assert.match(output, /配置文件: .*config\.json/);
     assert.match(output, /已退出/);
 });
@@ -39,7 +39,7 @@ test('settings menu: shows config path and exits without changes (esc)', async (
 test('settings menu: enter also exits without changes', async (t) => {
     const dir = tmpDir(t);
     const { config } = await driveMenu(t, dir, ['enter']);
-    assert.deepEqual(config, { thinkingWindow: { enabled: false, lines: 10 }, forwardSuggestionMode: { enabled: false, baseUrls: [] }, thinkingAsText: true, effortOverride: { enabled: true, level: 'high', baseUrls: [] }, systemPromptOverride: { enabled: false, prompt: '' }, usageScale: { enabled: false, ratio: 1, baseUrls: [] }, alerts: { dailyTokens: 0, dailyCost: 0 }, usageAlert: { warnThreshold: 0.8, limitThreshold: 1 }, models: {}, upstreams: [] });
+    assert.deepEqual(config, DEFAULT_CONFIG);
     assert.equal(fs.existsSync(path.join(dir, 'config.json')), false, 'no config written');
 });
 

@@ -60,14 +60,14 @@ function toEntry(item) {
  *     Each entry may carry an optional `body` Buffer, used instead of the
  *     original request body for that upstream only (per-upstream body
  *     targeting: e.g. effort override applied only to matched upstreams)
- * @param {(upstreamRes: http.IncomingMessage) => void} respond
+ * @param {(upstreamRes: http.IncomingMessage, body: Buffer, entry: object) => void} respond
  * @param {(err: Error) => void} onError
- * @param {{isClientGone?: () => boolean, onFailover?: (fromName: string, toName: string, reason: string, toEntry?: {target: object, headers?: object, name?: string, base?: string, body?: Buffer}) => void, onProbe?: (upstreamName: string) => void}} [options]
+ * @param {{clientResponse?: http.ServerResponse, isClientGone?: () => boolean, onFailover?: (fromName: string, toName: string, reason: string, toEntry?: {target: object, headers?: object, name?: string, base?: string, body?: Buffer}) => void, onProbe?: (upstreamName: string) => void}} [options]
  *     `onProbe`：某上游失败且请求即将切换到下一上游时上报（供熔断器记败）。
  *     末位上游的最终失败响应不经此上报——会原样交给 respond，由 proxy 按
  *     状态码归类，避免同一尝试重复计数。
  */
-export function forwardRequestWithRetry(req, bodyBuffer, targets, respond, onError, { isClientGone = () => false, onFailover = null, onProbe = null } = {}) {
+export function forwardRequestWithRetry(req, bodyBuffer, targets, respond, onError, { clientResponse, isClientGone = () => false, onFailover = null, onProbe = null } = {}) {
     const entries = (Array.isArray(targets) ? targets : [targets]).map(toEntry).filter(Boolean);
     const labelOf = (entry) => entry.name || entry.target.host;
 
@@ -93,16 +93,19 @@ export function forwardRequestWithRetry(req, bodyBuffer, targets, respond, onErr
             attempt(entryIdx + 1, RETRY_DELAYS_MS.length);
             return true;
         };
-        forwardRequest(req, body, target, (upstreamRes) => {
+        const request = entry.adapter ? { method: req.method, headers: {} } : req;
+        let received = false;
+        const outgoing = forwardRequest(request, body, target, (upstreamRes) => {
+            received = true;
             // 不触发重试/转移的状态码（含成功与末位上游的最终失败）直接交给 respond。
             if (!FAILOVER_STATUS.has(upstreamRes.statusCode)) {
-                respond(upstreamRes, body);
+                respond(upstreamRes, body, entry);
                 return;
             }
             const retrySame = triesLeft > 0 && RETRYABLE_STATUS.has(upstreamRes.statusCode);
             if (!retrySame && !switchToNext(`HTTP ${upstreamRes.statusCode}`)) {
                 // 全部上游耗尽：最后一个错误响应原样返回客户端。
-                respond(upstreamRes, body);
+                respond(upstreamRes, body, entry);
                 return;
             }
             if (isClientGone()) { upstreamRes.resume(); return; }
@@ -114,6 +117,7 @@ export function forwardRequestWithRetry(req, bodyBuffer, targets, respond, onErr
                 setTimeout(() => attempt(entryIdx, triesLeft - 1), delay);
             }
         }, (err) => {
+            if (received || isClientGone()) return;
             if (triesLeft > 0) {
                 const delay = RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - triesLeft];
                 logger.warn(`[cc-proxy] upstream error: ${err.message}, retrying in ${delay}ms (${triesLeft} left)`);
@@ -123,6 +127,13 @@ export function forwardRequestWithRetry(req, bodyBuffer, targets, respond, onErr
             // 连接级错误耗尽重试后：要么切换（记当前上游失败），要么最终失败。
             if (!switchToNext(err.message)) { if (onProbe) onProbe(labelOf(entry)); onError(err); }
         }, entry.headers);
+        if (entry.adapter && clientResponse) {
+            const cancel = () => outgoing.destroy();
+            const detach = () => clientResponse.off('close', cancel);
+            clientResponse.once('close', cancel);
+            outgoing.once('response', detach);
+            outgoing.once('close', detach);
+        }
     };
     attempt(0, RETRY_DELAYS_MS.length);
 }
@@ -165,4 +176,5 @@ export function forwardRequest(req, bodyBuffer, target, respond, onError, extraH
     } else {
         upstreamReq.end();
     }
+    return upstreamReq;
 }

@@ -16,12 +16,13 @@ import {
     SESSION_TIMING
 } from '../bin/settings-web.js';
 
-test('page: renders dark settings page with exactly five switches', () => {
+test('page: renders dark settings page with exactly six switches', () => {
     const html = renderSettingsPage();
     const switches = html.match(/<input[^>]+type="checkbox"/g) ?? [];
 
     assert.match(html, /<title>cc-proxy 设置<\/title>/);
-    assert.equal(switches.length, 5);
+    assert.equal(switches.length, 6);
+    assert.match(html, /id="openaiAdapterEnabled"/);
     assert.match(html, /id="forwardSuggestionMode"/);
     assert.match(html, /id="thinkingAsText"/);
     assert.match(html, /id="effortOverrideEnabled"/);
@@ -314,6 +315,10 @@ function createPageHarness(fetchHandler) {
                 inputTag('forwardSuggestionMode')
             )
         }),
+        openaiAdapterEnabled: createPageElement({ disabled: true }),
+        openaiRules: createListElement(),
+        openaiAdd: createPageElement({ disabled: true }),
+        openaiSave: createPageElement({ disabled: true }),
         thinkingAsText: createPageElement({
             disabled: /\bdisabled\b/i.test(inputTag('thinkingAsText'))
         }),
@@ -969,6 +974,45 @@ test('page script: prefills captured prompt on load when textarea is empty', asy
         assert.equal(page.elements.systemPromptOverridePrompt.disabled, false);
         assert.equal(page.elements.systemPromptOverridePrompt.value, '');
     });
+});
+
+test('page: OpenAI rules save as a unit and roll back on failure', async () => {
+    const patches = [];
+    const openaiAdapter = { enabled: false, baseUrls: [] };
+    const page = createPageHarness(({ url, options }) => {
+        if (url === '/api/session') return pageSessionResponse();
+        if (url === '/api/bootstrap') return pageJsonResponse(200, { data: { token: 'vm-token' } });
+        if (options.method === 'PATCH') {
+            const patch = JSON.parse(options.body);
+            patches.push(patch);
+            if (patches.length === 3) return pageJsonResponse(500, {});
+            openaiAdapter[patch.key.split('.')[1]] = patch.value;
+        }
+        return pageJsonResponse(200, { ok: true, data: { openaiAdapter: { ...openaiAdapter } } });
+    });
+    await flushPageMicrotasks();
+    const { openaiAdd, openaiSave, openaiRules } = page.elements;
+    assert.equal(openaiAdd.disabled, false);
+    await page.change('openaiAdapterEnabled', true);
+    await openaiAdd.dispatch('click');
+    const [url, protocol, env, fallback, models] = openaiRules.children[0].options;
+    url.value = 'https://a.test';
+    protocol.value = 'responses';
+    env.value = 'CC_PROXY_OPENAI_KEY_A';
+    fallback.value = 'main';
+    models.value = 'small=fast';
+    await openaiSave.dispatch('click');
+    assert.deepEqual(patches, [
+        { key: 'openaiAdapter.enabled', value: true },
+        { key: 'openaiAdapter.baseUrls', value: [{
+            url: 'https://a.test', protocol: 'responses', apiKeyEnv: 'CC_PROXY_OPENAI_KEY_A',
+            defaultModel: 'main', modelMap: { small: 'fast' }
+        }] }
+    ]);
+    await openaiRules.children[0].options[5].dispatch('click');
+    await openaiSave.dispatch('click');
+    assert.deepEqual(patches[2].value, []);
+    assert.equal(openaiRules.children[0].options[3].value, 'main');
 });
 
 test('page script: scale target list renders, adds, removes and submits baseUrls', async (t) => {
@@ -2090,6 +2134,7 @@ test(
         assert.deepEqual((await initial.json()).data, {
             forwardSuggestionMode: { enabled: false, baseUrls: [] },
             thinkingAsText: true,
+            openaiAdapter: { enabled: false, baseUrls: [] },
             effortOverride: { enabled: true, level: 'high', baseUrls: [] },
             systemPromptOverride: { enabled: false, prompt: '' },
             usageScale: { enabled: false, ratio: 1, baseUrls: [] }
@@ -2111,6 +2156,7 @@ test(
         assert.deepEqual((await updated.json()).data, {
             forwardSuggestionMode: { enabled: true, baseUrls: [] },
             thinkingAsText: true,
+            openaiAdapter: { enabled: false, baseUrls: [] },
             effortOverride: { enabled: true, level: 'high', baseUrls: [] },
             systemPromptOverride: { enabled: false, prompt: '' },
                 usageScale: { enabled: false, ratio: 1, baseUrls: [] }
@@ -2123,6 +2169,7 @@ test(
                 thinkingWindow: { enabled: false, lines: 10 },
                 forwardSuggestionMode: { enabled: true, baseUrls: [] },
                 thinkingAsText: true,
+                openaiAdapter: { enabled: false, baseUrls: [] },
                 effortOverride: { enabled: true, level: 'high', baseUrls: [] },
                 systemPromptOverride: { enabled: false, prompt: '' },
                     usageScale: { enabled: false, ratio: 1, baseUrls: [] },
@@ -2335,6 +2382,40 @@ test('API: PATCH writes one boolean setting', async (t) => {
         ok: true,
         data: { forwardSuggestionMode: { enabled: true, baseUrls: [] }, thinkingAsText: true }
     });
+});
+
+test('API: OpenAI rules reject ambiguous addresses, secrets and malformed mappings', async (t) => {
+    const writes = [];
+    const api = await startApi({
+        read: () => ({}),
+        write: (patch) => { writes.push(patch); return patch; }
+    });
+    t.after(api.close);
+    const patch = (key, value) => fetch(`${api.origin}/api/settings`, {
+        method: 'PATCH',
+        headers: authHeaders(api, { Origin: api.origin, 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ key: 'openaiAdapter.' + key, value })
+    });
+    const rule = { url: 'https://a.test', protocol: 'chat',
+        apiKeyEnv: 'CC_PROXY_OPENAI_KEY_A', modelMap: { small: 'fast' } };
+    assert.equal((await patch('enabled', 'true')).status, 400);
+    for (const bad of [
+        { url: 'https://user@a.test' }, { url: 'https://a.test/?x' }, { url: 'https://a.test/#x' },
+        { url: 'file:///tmp' }, { url: 'https://a.test/v1/responses' }, { protocol: 'other' },
+        { apiKeyEnv: 'PATH' }, { apiKey: 'invalid' }, { modelMap: [] }, { modelMap: { a: 1 } },
+        { defaultModel: ' ' }
+    ]) assert.equal((await patch('baseUrls', [{ ...rule, ...bad }])).status, 400);
+    for (const other of [
+        { ...rule, url: 'https://a.test:443/', apiKeyEnv: 'CC_PROXY_OPENAI_KEY_B' },
+        { ...rule, url: 'https://b.test' }
+    ]) assert.equal((await patch('baseUrls', [rule, other])).status, 400);
+    assert.equal(writes.length, 0);
+    assert.equal((await patch('enabled', true)).status, 200);
+    const result = await patch('baseUrls', [rule]);
+    assert.equal(result.status, 200);
+    assert.deepEqual((await result.json()).data.openaiAdapter.baseUrls, [rule]);
+    assert.deepEqual(writes, [{ openaiAdapter: { enabled: true } },
+        { openaiAdapter: { baseUrls: [rule] } }]);
 });
 
 test('API: PATCH effortOverride.enabled merges nested partial', async (t) => {
@@ -4040,6 +4121,20 @@ function createBrowserHarness() {
         get printed() { return output; }
     };
 }
+
+test('browser: strips adapter keys without changing the proxy environment', (t) => {
+    const name = 'CC_PROXY_OPENAI_KEY_TEST_' + process.pid;
+    process.env[name] = 'fixture';
+    t.after(() => { delete process.env[name]; });
+    const harness = createBrowserHarness();
+    openSettingsPage('http://127.0.0.1:4321/', {
+        platform: 'darwin', spawnProcess: harness.spawnProcess, output: harness.output
+    });
+    const env = harness.calls[0].options.env ?? process.env;
+    assert.equal(env[name], undefined);
+    assert.equal(env.PATH, process.env.PATH);
+    assert.equal(process.env[name], 'fixture');
+});
 
 test('browser: prints URL and opens macOS default browser detached', () => {
     const harness = createBrowserHarness();
