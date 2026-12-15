@@ -1,0 +1,31 @@
+README.md
+  2266749dc17414af 162-163
+test/thinking-text.test.mjs
+  2266749dc17414af 114-135
+README.en.md
+  2266749dc17414af 185-186
+openspec/specs/claude-thinking-text/spec.md
+  2266749dc17414af 41,43-44,47-49
+src/thinking-text.js
+  2266749dc17414af 217-218,346-363
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.1.20",
+  "base_commit_sha": "bd990bc65a60dbb9e36b42b5953cec0021146456",
+  "prompts": {
+    "2266749dc17414af": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6380b4d3-43ef-4a65-a5a4-4ce6648bf719",
+        "model": "deepseek-v4.1-flash"
+      },
+      "human_author": "TsinHzl <tsinhzl@icloud.com>",
+      "messages": [],
+      "total_additions": 53,
+      "total_deletions": 9,
+      "accepted_lines": 53,
+      "overriden_lines": 0
+    }
+  }
+}
