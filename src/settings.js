@@ -110,8 +110,13 @@ export function parseOpenaiTargets(items, strict = true) {
             && validOpenaiRule(item, keys);
         if (!valid) {
             if (strict) return null;
-            const protocol = item.protocol === 'responses' ? 'responses' : 'chat';
-            targets.push({ url: base, protocol, apiKeyEnv: '', modelMap: {} });
+            if (item.protocol === 'anthropic') {
+                // 原生直通声明即使规则损坏也保持原生语义。
+                targets.push({ url: base, protocol: 'anthropic' });
+            } else {
+                const protocol = item.protocol === 'responses' ? 'responses' : 'chat';
+                targets.push({ url: base, protocol, apiKeyEnv: '', modelMap: {} });
+            }
         } else if (item.protocol === 'anthropic') {
             targets.push({ url, protocol: item.protocol });
         } else {

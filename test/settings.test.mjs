@@ -121,6 +121,18 @@ test('openaiAdapter: invalid key binding cannot turn a marked target into a nati
     });
 });
 
+test('openaiAdapter: degraded anthropic rule keeps native protocol', (t) => {
+    const dir = tmpDir(t);
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
+        openaiAdapter: { enabled: true, baseUrls: [
+            { url: 'https://a.test:443', protocol: 'anthropic', apiKeyEnv: 'CC_PROXY_OPENAI_KEY_A' }
+        ] }
+    }));
+    assert.deepEqual(readConfig(dir).openaiAdapter, {
+        enabled: true, baseUrls: [{ url: 'https://a.test:443', protocol: 'anthropic' }]
+    });
+});
+
 // ---------- effortOverride ----------
 
 test('readConfig: old config without effortOverride defaults it to enabled/high', (t) => {

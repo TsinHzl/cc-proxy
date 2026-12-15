@@ -84,3 +84,14 @@ test('JSON: both protocols restore tool IDs, visible model and non-overlapping c
         assert.deepEqual(msg.usage, { input_tokens: 14, output_tokens: 9, cache_read_input_tokens: 6 });
     }
 });
+
+test('image URL: only http(s) without credentials is forwarded', () => {
+    const imageUrlOf = (source) => encodeRequest({
+        ...body,
+        messages: [{ role: 'user', content: [{ type: 'image', source }] }]
+    }, { protocol: 'chat', model: 'actual' }).messages[1].content[0].image_url.url;
+    assert.equal(imageUrlOf({ type: 'url', url: 'https://img.test/a.png' }), 'https://img.test/a.png');
+    for (const bad of ['ftp://img.test/a.png', 'https://user:pw@img.test/a.png', 'javascript:alert(1)']) {
+        assert.throws(() => imageUrlOf({ type: 'url', url: bad }));
+    }
+});

@@ -4,14 +4,20 @@ const MAX_FRAME = 16 * 1024 * 1024;
 
 async function* frames(source) {
     source.setEncoding('utf8');
+    const frameEnd = /\r?\n\r?\n/g;
     let buffer = '';
     for await (const chunk of source) {
+        // 分隔符最长 4 字符，只需回看旧 buffer 末尾 3 字符；
+        // 否则跨 chunk 的长帧会在每个 chunk 到达时从头重扫（O(n²)）。
+        const scanStart = Math.max(0, buffer.length - 3);
         buffer += chunk;
         let end;
-        while ((end = /\r?\n\r?\n/.exec(buffer))) {
+        frameEnd.lastIndex = scanStart;
+        while ((end = frameEnd.exec(buffer))) {
             if (end.index > MAX_FRAME) throw new Error('Large SSE frame');
             const lines = buffer.slice(0, end.index).split(/\r?\n/);
             buffer = buffer.slice(end.index + end[0].length);
+            frameEnd.lastIndex = 0;
             const data = lines.filter((line) => line.startsWith('data:'))
                 .map((line) => line.slice(5).trimStart()).join('\n');
             if (!data) continue;
@@ -64,7 +70,12 @@ async function* chatParts(source, state) {
 async function* responseParts(source, state) {
     const items = new Map();
     for await (const event of frames(source)) {
-        if (!event || event.type === 'response.failed') break;
+        if (!event) break;
+        if (event.type === 'response.failed') {
+            const code = event.response?.error?.code;
+            throw new Error('Upstream response failed: '
+                + (typeof code === 'string' && code ? code : 'unknown'));
+        }
         const index = event.output_index;
         if (event.type === 'response.output_text.delta' || event.type === 'response.refusal.delta') {
             yield event.delta;

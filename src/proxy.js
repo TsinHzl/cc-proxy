@@ -206,6 +206,9 @@ function adaptTarget(route, entry, source) {
     }
 }
 
+// 非流式 OpenAI 响应体上限（与流式 MAX_FRAME 对齐），防止超大 JSON 持续占满内存。
+const MAX_OPENAI_JSON_RESPONSE_BYTES = 16 * 1024 * 1024;
+
 async function replyOpenai(upstream, res, adapter, source, ratio) {
     const state = { ...adapter };
     const cancel = () => upstream.destroy();
@@ -229,7 +232,12 @@ async function replyOpenai(upstream, res, adapter, source, ratio) {
             res.end();
         } else {
             const chunks = [];
-            for await (const chunk of upstream) chunks.push(chunk);
+            let size = 0;
+            for await (const chunk of upstream) {
+                size += chunk.length;
+                if (size > MAX_OPENAI_JSON_RESPONSE_BYTES) throw new Error('Large OpenAI response');
+                chunks.push(chunk);
+            }
             const raw = JSON.parse(Buffer.concat(chunks).toString('utf8'));
             const msg = decodeMessage(raw, adapter.protocol, source.model);
             state.actualUsage = normalizeUsage(raw.usage);
@@ -719,11 +727,17 @@ export function createProxyServer({
                 if (entry.adapter) {
                     void replyOpenai(upstreamRes, res, entry.adapter, source, effectiveScaleRatio)
                         .then((result) => {
-                            if (result?.usage) usage?.record(result.usage, result.model);
-                            recordLatency(upstreamRes.statusCode);
-                            recordRequestLog({ statusCode: upstreamRes.statusCode, model: result?.model });
-                            dbg.requestEnd(logStream, upstreamRes.statusCode, requestStartedAt);
-                        }).catch(() => {
+                            try {
+                                if (result?.usage) usage?.record(result.usage, result.model);
+                                recordLatency(upstreamRes.statusCode);
+                                recordRequestLog({ statusCode: upstreamRes.statusCode, model: result?.model });
+                                dbg.requestEnd(logStream, upstreamRes.statusCode, requestStartedAt);
+                            } catch (err) {
+                                // 记账异常不得回退为上游失败样本：响应已成功生成。
+                                logger.warn('[cc-proxy] adapter bookkeeping failed:', err?.message);
+                            }
+                        }, (err) => {
+                            logger.warn('[cc-proxy] OpenAI adapter failed:', err?.message);
                             if (!res.destroyed) recordUpstreamHealth(false);
                             adapterError(res, 502, 'Invalid or interrupted OpenAI response');
                             recordLatency(0);

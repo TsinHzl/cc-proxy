@@ -459,7 +459,7 @@ const PAGE_SCRIPT = `
     function applySettings(data) {
         for (const key of switchFields) {
             if (key === 'openaiAdapterEnabled') {
-                document.getElementById(key).checked = data.openaiAdapter.enabled;
+                document.getElementById(key).checked = data.openaiAdapter?.enabled === true;
                 continue;
             }
             const value = key === 'effortOverrideEnabled'
@@ -483,7 +483,7 @@ const PAGE_SCRIPT = `
             = data.usageScale?.ratio ?? 1;
         // 定向列表以权威数据重建（加载 / 保存成功 / 非法回滚共用）。
         renderTargetLists(data);
-        renderOpenaiRules(data.openaiAdapter.baseUrls);
+        renderOpenaiRules(data.openaiAdapter?.baseUrls ?? []);
         // 程序化回填不触发 input 事件：复位模板选中并同步下拉为默认 CC官方。
         selectedTemplate = '';
         syncTemplateSelect();
