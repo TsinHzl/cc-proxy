@@ -111,6 +111,28 @@ test('block limit: partially streamed block closes with its stop event', async (
     assert.ok(!textDeltas.at(-1).delta.text.endsWith('\n'), 'block never ends with newline');
 });
 
+test('block limit: discarded preview still collapses into a thinking block', async () => {
+    const half = Math.floor(MAX_THINKING_TEXT_BLOCK_BYTES / 3);
+    const events = [
+        ev('content_block_start', { index: 0, content_block: { type: 'thinking' } }),
+        ev('content_block_delta', { index: 0, delta: { type: 'thinking_delta', thinking: 'start\n' } }),
+        bigThinkingEvent(0, half),
+        bigThinkingEvent(0, half),
+        bigThinkingEvent(0, MAX_THINKING_TEXT_BLOCK_BYTES), // pushes over limit
+        ev('content_block_delta', { index: 0, delta: { type: 'signature_delta', signature: 'late-sig' } }),
+        ev('content_block_stop', { index: 0 }),
+        ev('message_stop')
+    ];
+    const out = await collect(events);
+    const stopAt = out.findIndex((e) => e.type === 'content_block_stop');
+    const tail = out.slice(stopAt - 2, stopAt + 1).map((e) => e.type);
+    assert.deepEqual(tail, ['content_block_start', 'content_block_delta', 'content_block_stop']);
+    assert.deepEqual(out[stopAt - 2], { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } });
+    assert.deepEqual(out[stopAt - 1].delta, { type: 'thinking_delta', thinking: `start\n${'x'.repeat(half * 2)}` });
+    assert.ok(!out.some((e) => e.delta?.type === 'signature_delta'), 'no signature for truncated prefix');
+    assert.equal(out.filter((e) => e.delta?.type === 'text_delta').length, 2, 'only header + first line before discard');
+});
+
 test('response limit: subsequent blocks discarded after 1MiB cumulative', async () => {
     const half = Math.floor(MAX_THINKING_TEXT_RESPONSE_BYTES / 2);
     const mk = (index) => [

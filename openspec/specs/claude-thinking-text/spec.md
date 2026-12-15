@@ -38,11 +38,15 @@ cc-proxy 本地透明代理为 Claude Code 客户端提供深度思考文本化�
 - **THEN** 该 index 上无任何事件输出
 
 ### Requirement: 字节上限保护
-代理 SHALL 对单个 thinking 块（256 KiB）与单响应全部 thinking 内容（1 MiB）设字节上限，超限时丢弃该块剩余渲染并记录告警，不影响其他块与后续 text 内容转发。
+代理 SHALL 对单个 thinking 块（256 KiB）与单响应全部 thinking 内容（1 MiB）设字节上限，超限时丢弃该块剩余内容并记录告警，不影响其他块与后续 text 内容转发。超限前已流式输出过预览的块 SHALL 在收尾时用已缓冲内容在同一 index 回写为原生 thinking 块（不携带签名），避免预览文本永久展开。
 
-#### Scenario: 超限块丢弃
-- **WHEN** 单个 thinking 块内容超过 256 KiB
+#### Scenario: 未输出预览的超限块丢弃
+- **WHEN** 单个 thinking 块内容超过 256 KiB 且未输出过任何预览行
 - **THEN** 该块不再产生任何 text 事件，后续 text 块正常转发
+
+#### Scenario: 已流式预览的超限块收尾仍折叠
+- **WHEN** 单个 thinking 块在流式预览若干行后超过 256 KiB
+- **THEN** 该块停止输出新的 text_delta，收尾时同 index 输出 thinking content_block_start、已缓冲部分 thinking_delta 与 content_block_stop
 
 ### Requirement: 上游解析与透传
 代理 SHALL 以 `ANTHROPIC_BASE_URL` 环境变量为上游地址（未设置时默认 `https://api.anthropic.com`），将请求的路径与 query 原样拼接转发，并按 URL scheme 选择 `node:http`/`node:https` 模块。

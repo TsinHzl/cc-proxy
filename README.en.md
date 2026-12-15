@@ -182,7 +182,8 @@ a valid `signature` are dropped so gateways that echo them back cannot trigger u
 signature validation errors.
 
 Limits: 256KB of thinking text per block and 1MB per response. A block that exceeds them
-is closed with whatever already streamed instead of breaking the stream.
+stops accumulating further content; if its preview already streamed, it is still overwritten
+with the buffered prefix as a collapsible thinking block instead of breaking the stream.
 
 ### Settings page
 

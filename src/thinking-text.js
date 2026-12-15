@@ -214,7 +214,8 @@ export async function* transformThinkingAsTextEvents(events, options = {}) {
     const discardPendingBlock = (reason) => {
         if (!pendingBlock || pendingBlock.discarded) return;
         logger.warn(`[cc-proxy] dropping thinking text block index=${pendingBlock.index} reason=${reason} blockBytes=${pendingBlock.bytes} responseBytes=${responseThinkingBytes}`);
-        pendingBlock.thinking = '';
+        // 保留 thinking：已流式预览过的超限块在收尾时用它回写原生 thinking 块，
+        // 否则预览文本会永久展开（不折叠）。它已被上限截断，内存不增长。
         pendingBlock.pending = '';
         pendingBlock.signature = '';
         pendingBlock.discarded = true;
@@ -342,8 +343,24 @@ export async function* transformThinkingAsTextEvents(events, options = {}) {
                         yield event;
                     }
                 } else if (pendingBlock.started) {
-                    // Partially streamed block got discarded (block/response limit) —
-                    // lines already end with resets; just close with its stop event.
+                    // Partially streamed block got discarded (block/response limit):
+                    // lines already end with resets; overwrite the same index with a
+                    // native thinking block carrying the buffered prefix (no signature
+                    // — it only covers the full, untruncated content) so Claude Code
+                    // collapses the preview instead of leaving a permanently expanded
+                    // text block.
+                    if (pendingBlock.thinking) {
+                        yield {
+                            type: 'content_block_start',
+                            index: pendingBlock.index,
+                            content_block: { type: 'thinking', thinking: '', signature: '' }
+                        };
+                        yield {
+                            type: 'content_block_delta',
+                            index: pendingBlock.index,
+                            delta: { type: 'thinking_delta', thinking: pendingBlock.thinking }
+                        };
+                    }
                     yield event;
                 }
                 pendingBlock = null;
