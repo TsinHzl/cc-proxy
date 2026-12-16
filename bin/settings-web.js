@@ -6,7 +6,7 @@ import { parseOpenaiTargets, readConfig, writeConfig } from '../src/settings.js'
 import { defaultUsagePath, readRecentDays } from '../src/usage.js';
 import { createUsageStore } from '../src/usage-store.js';
 import { readHealthSnapshot, defaultHealthPath } from '../src/upstream-health.js';
-import { readRequestLog, defaultRequestLogPath } from '../src/request-log.js';
+import { createUsageLogStore, defaultUsageLogPath } from '../src/request-log.js';
 import { estimateCost, cacheHitRate, computeUsageAlert } from '../src/pricing.js';
 import { createSystemPromptCapture, capturedSystemPromptPath } from '../src/system-prompt.js';
 import {
@@ -637,7 +637,7 @@ async function handleSettingsApiRequest(
         });
         return;
     }
-    if (url.pathname === '/api/recent-requests') {
+    if (url.pathname === '/api/usage-logs') {
         if (req.method !== 'GET') {
             sendJson(
                 res,
@@ -647,11 +647,35 @@ async function handleSettingsApiRequest(
             );
             return;
         }
-        // 只读最近请求落盘文件（与 upstream-health 同口径：不缓存，最多滞后
-        // 防抖窗口 500ms）；缺失/损坏由 readRequestLog 回退空快照。
+        const params = url.searchParams;
+        const baseUrl = (params.get('baseUrl') ?? '').trim();
+        const page = Number(params.get('page') ?? '1');
+        const pageSize = Number(params.get('pageSize') ?? '50');
+        if ((baseUrl && !isHttpUrl(baseUrl))
+            || !Number.isInteger(page) || page < 1
+            || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 200) {
+            sendJson(res, 400, { ok: false, error: '日志筛选或分页参数无效' });
+            return;
+        }
+        // 只读使用日志存储（SQLite 优先、JSON 回退），查询失败回退空结果。
+        const store = await createUsageLogStore({
+            file: context.usageLogPath ?? defaultUsageLogPath(),
+            readOnly: true,
+            sqliteModule: context.usageLogSqliteModule
+        });
+        let payload;
+        try {
+            const result = store.query({ baseUrl, page, pageSize });
+            const baseUrls = store.listBaseUrls();
+            const storage = store.mode;
+            const maxEntries = store.maxEntries;
+            payload = { ...result, page, pageSize, baseUrls, storage, maxEntries };
+        } finally {
+            store.close();
+        }
         sendJson(res, 200, {
             ok: true,
-            data: readRequestLog(defaultRequestLogPath())
+            data: payload
         });
         return;
     }

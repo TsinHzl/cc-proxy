@@ -15,6 +15,7 @@ import {
     runSettingsWeb,
     SESSION_TIMING
 } from '../bin/settings-web.js';
+import { createUsageLogStore } from '../src/request-log.js';
 
 test('page: renders dark settings page with exactly six switches', () => {
     const html = renderSettingsPage();
@@ -104,72 +105,78 @@ test('page: contains upstream health board nodes', () => {
     assert.match(html, /暂无上游请求数据/);
 });
 
-test('page: contains recent requests board nodes', () => {
+test('page: contains usage logs tab and nodes', () => {
     const html = renderSettingsPage();
 
-    assert.match(html, /最近请求/);
+    assert.match(html, /id="settingsTab"/);
+    assert.match(html, /id="usageLogsTab"/);
+    assert.match(html, /id="settingsPanel"/);
+    assert.match(html, /id="usageLogsPanel"/);
+    assert.match(html, /id="usageLogsFilters"/);
+    assert.match(html, /使用日志/);
     assert.match(html, /id="recentRequestsBoard"/);
     assert.match(html, /id="recentRequestsPlaceholder"/);
-    assert.match(html, /aria-label="最近请求"/);
-    assert.match(html, /\/api\/recent-requests/);
-    assert.match(html, /暂无最近请求数据/);
-    assert.match(html, /最近请求不可用/);
+    assert.match(html, /\/api\/usage-logs/);
+    assert.match(html, /暂无使用日志数据/);
+    assert.match(html, /使用日志不可用/);
     // 详情行展开后的脱敏头摘要（请求头/响应头前缀）。
     assert.match(html, /请求头 /);
     assert.match(html, /响应头 /);
 });
 
-test('API: GET /api/recent-requests returns snapshot, empty fallback and 405', async (t) => {
+test('API: GET /api/usage-logs returns empty fallback, filter, pagination, 400/405/401', async (t) => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-proxy-requests-api-'));
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-    const logFile = path.join(home, '.cc-proxy', 'runtime', 'recent-requests.json');
-    const realHomedir = os.homedir;
-    os.homedir = () => home;
-    t.after(() => { os.homedir = realHomedir; });
-
+    const logFile = path.join(home, 'usage-logs.json');
     const api = await startApi({
         read: () => ({ forwardSuggestionMode: { enabled: false, baseUrls: [] }, thinkingAsText: true }),
-        write: () => assert.fail('write should not run')
+        write: () => assert.fail('write should not run'),
+        usageLogPath: logFile,
+        usageLogSqliteModule: null
     });
     t.after(api.close);
 
-    // 缺失文件：返回空快照而非报错。
-    const missing = await fetch(`${api.origin}/api/recent-requests`, { headers: authHeaders(api) });
+    // 缺失文件：返回空结果而非报错。
+    const missing = await fetch(`${api.origin}/api/usage-logs`, { headers: authHeaders(api) });
     assert.equal(missing.status, 200);
     const missingBody = await missing.json();
     assert.equal(missingBody.ok, true);
-    assert.deepEqual(missingBody.data, { updatedAt: null, entries: [] });
+    assert.deepEqual(missingBody.data.entries, []);
+    assert.equal(missingBody.data.total, 0);
+    assert.equal(missingBody.data.page, 1);
+    assert.equal(missingBody.data.pageSize, 50);
+    assert.deepEqual(missingBody.data.baseUrls, []);
 
-    // 落盘快照：原样读回（只读不缓存，每次请求重读文件）。
-    fs.mkdirSync(path.dirname(logFile), { recursive: true });
-    const snapshot = {
-        updatedAt: '2026-10-15T08:00:00.000Z',
-        entries: [{
-            time: '2026-10-15T08:00:00.000Z',
-            upstream: 'api.anthropic.com',
-            model: 'claude-sonnet-5',
-            statusCode: 200,
-            ttftMs: 320,
-            thinkingRewritten: true,
-            failedOver: false,
-            requestHeaders: { 'x-api-key': '***abcd' },
-            responseHeaders: { 'content-type': 'text/event-stream' }
-        }]
-    };
-    fs.writeFileSync(logFile, JSON.stringify(snapshot));
-    const ok = await fetch(`${api.origin}/api/recent-requests`, { headers: authHeaders(api) });
-    assert.equal(ok.status, 200);
-    const okBody = await ok.json();
-    assert.equal(okBody.ok, true);
-    assert.deepEqual(okBody.data, snapshot);
+    // 写入两条不同 Base URL 记录：筛选精确命中、分页返回。
+    const writer = await createUsageLogStore({ file: logFile, sqliteModule: null });
+    t.after(() => writer.close());
+    writer.record({ upstreamId: 'a', baseUrl: 'https://a.test', model: 'm1', statusCode: 200 });
+    writer.record({ upstreamId: 'b', baseUrl: 'https://b.test', model: 'm2', statusCode: 500 });
+    writer.flushNow();
+    const filtered = await fetch(
+        `${api.origin}/api/usage-logs?baseUrl=${encodeURIComponent('https://a.test')}`,
+        { headers: authHeaders(api) }
+    );
+    assert.equal(filtered.status, 200);
+    const filteredBody = await filtered.json();
+    assert.equal(filteredBody.data.total, 1);
+    assert.equal(filteredBody.data.entries[0].model, 'm1');
+    assert.deepEqual(filteredBody.data.baseUrls, ['https://a.test:443', 'https://b.test:443']);
+    const paged = await fetch(`${api.origin}/api/usage-logs?page=2&pageSize=1`, { headers: authHeaders(api) });
+    const pagedBody = await paged.json();
+    assert.equal(pagedBody.data.total, 2);
+    assert.equal(pagedBody.data.page, 2);
+    assert.equal(pagedBody.data.entries[0].model, 'm1');
+    assert.equal(pagedBody.data.entries.length, 1);
 
-    // 损坏文件：回退空快照。
-    fs.writeFileSync(logFile, '{not json');
-    const corrupt = await fetch(`${api.origin}/api/recent-requests`, { headers: authHeaders(api) });
-    assert.deepEqual((await corrupt.json()).data, { updatedAt: null, entries: [] });
+    // 非法筛选 / 分页参数：400。
+    for (const query of ['baseUrl=not-a-url', 'page=0', 'pageSize=0', 'pageSize=201']) {
+        const bad = await fetch(`${api.origin}/api/usage-logs?${query}`, { headers: authHeaders(api) });
+        assert.equal(bad.status, 400, query);
+    }
 
     // 非 GET：405 + Allow。
-    const post = await fetch(`${api.origin}/api/recent-requests`, {
+    const post = await fetch(`${api.origin}/api/usage-logs`, {
         method: 'POST',
         headers: authHeaders(api, { Origin: api.origin, 'Content-Type': 'application/json' }),
         body: '{}'
@@ -178,7 +185,7 @@ test('API: GET /api/recent-requests returns snapshot, empty fallback and 405', a
     assert.equal(post.headers.get('allow'), 'GET');
 
     // 无 token：401（认证链在 handler 之前统一执行）。
-    const unauthorized = await fetch(`${api.origin}/api/recent-requests`);
+    const unauthorized = await fetch(`${api.origin}/api/usage-logs`);
     assert.equal(unauthorized.status, 401);
 });
 
@@ -385,6 +392,11 @@ function createPageHarness(fetchHandler) {
         usageBoard: createPageElement(),
         healthBoard: createPageElement(),
         healthPlaceholder: createPageElement(),
+        settingsTab: createPageElement(),
+        usageLogsTab: createPageElement(),
+        settingsPanel: createPageElement(),
+        usageLogsPanel: createPageElement(),
+        usageLogsFilters: createPageElement(),
         recentRequestsBoard: createPageElement(),
         recentRequestsPlaceholder: createPageElement()
     };
@@ -488,8 +500,14 @@ test('page script: waits for bootstrap and initial load before enabling switches
         if (url === '/api/upstream-health') {
             return pageJsonResponse(200, { ok: true, data: { upstreams: [], failovers: [] } });
         }
-        if (url === '/api/recent-requests') {
-            return pageJsonResponse(200, { ok: true, data: { updatedAt: null, entries: [] } });
+        if (url.startsWith('/api/usage-logs')) {
+            return pageJsonResponse(200, {
+                ok: true,
+                data: {
+                    entries: [], total: 0, page: 1, pageSize: 50,
+                    baseUrls: [], storage: 'sqlite', maxEntries: 500000
+                }
+            });
         }
         if (url === '/api/settings') return settings.promise;
         if (url === '/api/session') return pageSessionResponse();
@@ -512,7 +530,7 @@ test('page script: waits for bootstrap and initial load before enabling switches
         '/api/bootstrap',
         '/api/usage',
         '/api/upstream-health',
-        '/api/recent-requests',
+        '/api/usage-logs?page=1&pageSize=50',
         '/api/settings',
         '/api/session'
     ]);
@@ -1710,6 +1728,8 @@ async function startApi({
     read,
     write,
     envDir,
+    usageLogPath,
+    usageLogSqliteModule,
     createBootstrapNonce,
     bootstrapNonceTtlMs,
     maxBootstrapNonces,
@@ -1722,6 +1742,8 @@ async function startApi({
         read,
         write,
         envDir,
+        usageLogPath,
+        usageLogSqliteModule,
         createBootstrapNonce,
         bootstrapNonceTtlMs,
         maxBootstrapNonces,
@@ -4733,8 +4755,14 @@ test('page script: renderUsageBoard renders bars, summary and per-model table', 
         if (url === '/api/upstream-health') {
             return pageJsonResponse(200, { ok: true, data: { upstreams: [], failovers: [] } });
         }
-        if (url === '/api/recent-requests') {
-            return pageJsonResponse(200, { ok: true, data: { updatedAt: null, entries: [] } });
+        if (url.startsWith('/api/usage-logs')) {
+            return pageJsonResponse(200, {
+                ok: true,
+                data: {
+                    entries: [], total: 0, page: 1, pageSize: 50,
+                    baseUrls: [], storage: 'sqlite', maxEntries: 500000
+                }
+            });
         }
         if (url === '/api/session') return pageSessionResponse();
         throw new Error(`unexpected request: ${url}`);
@@ -4842,8 +4870,14 @@ test('page script: usage alert warn level renders yellow bar, dot and ratio', as
         if (url === '/api/upstream-health') {
             return pageJsonResponse(200, { ok: true, data: { upstreams: [], failovers: [] } });
         }
-        if (url === '/api/recent-requests') {
-            return pageJsonResponse(200, { ok: true, data: { updatedAt: null, entries: [] } });
+        if (url.startsWith('/api/usage-logs')) {
+            return pageJsonResponse(200, {
+                ok: true,
+                data: {
+                    entries: [], total: 0, page: 1, pageSize: 50,
+                    baseUrls: [], storage: 'sqlite', maxEntries: 500000
+                }
+            });
         }
         if (url === '/api/session') return pageSessionResponse();
         throw new Error(`unexpected request: ${url}`);
@@ -4897,8 +4931,14 @@ test('page script: export buttons fetch with token and trigger download', async 
         if (url === '/api/upstream-health') {
             return pageJsonResponse(200, { ok: true, data: { upstreams: [], failovers: [] } });
         }
-        if (url === '/api/recent-requests') {
-            return pageJsonResponse(200, { ok: true, data: { updatedAt: null, entries: [] } });
+        if (url.startsWith('/api/usage-logs')) {
+            return pageJsonResponse(200, {
+                ok: true,
+                data: {
+                    entries: [], total: 0, page: 1, pageSize: 50,
+                    baseUrls: [], storage: 'sqlite', maxEntries: 500000
+                }
+            });
         }
         if (url === '/api/session') return pageSessionResponse();
         throw new Error(`unexpected request: ${url}`);
@@ -4960,8 +5000,14 @@ test('page script: export buttons fetch with token and trigger download', async 
         if (url === '/api/upstream-health') {
             return pageJsonResponse(200, { ok: true, data: { upstreams: [], failovers: [] } });
         }
-        if (url === '/api/recent-requests') {
-            return pageJsonResponse(200, { ok: true, data: { updatedAt: null, entries: [] } });
+        if (url.startsWith('/api/usage-logs')) {
+            return pageJsonResponse(200, {
+                ok: true,
+                data: {
+                    entries: [], total: 0, page: 1, pageSize: 50,
+                    baseUrls: [], storage: 'sqlite', maxEntries: 500000
+                }
+            });
         }
         if (url === '/api/session') return pageSessionResponse();
         throw new Error(`unexpected request: ${url}`);
@@ -5001,8 +5047,14 @@ test('page script: export buttons fetch with token and trigger download', async 
         if (url === '/api/upstream-health') {
             return pageJsonResponse(200, { ok: true, data: { upstreams: [], failovers: [] } });
         }
-        if (url === '/api/recent-requests') {
-            return pageJsonResponse(200, { ok: true, data: { updatedAt: null, entries: [] } });
+        if (url.startsWith('/api/usage-logs')) {
+            return pageJsonResponse(200, {
+                ok: true,
+                data: {
+                    entries: [], total: 0, page: 1, pageSize: 50,
+                    baseUrls: [], storage: 'sqlite', maxEntries: 500000
+                }
+            });
         }
         if (url === '/api/session') return pageSessionResponse();
         throw new Error(`unexpected request: ${url}`);
@@ -5047,8 +5099,14 @@ test('page script: renderUpstreamHealth shows breaker badges per state', async (
                 }
             });
         }
-        if (url === '/api/recent-requests') {
-            return pageJsonResponse(200, { ok: true, data: { updatedAt: null, entries: [] } });
+        if (url.startsWith('/api/usage-logs')) {
+            return pageJsonResponse(200, {
+                ok: true,
+                data: {
+                    entries: [], total: 0, page: 1, pageSize: 50,
+                    baseUrls: [], storage: 'sqlite', maxEntries: 500000
+                }
+            });
         }
         if (url === '/api/settings') {
             return pageJsonResponse(200, {
@@ -5079,18 +5137,19 @@ test('page script: renderUpstreamHealth shows breaker badges per state', async (
     assert.equal(rows[3].options.length, 1);
 });
 
-test('page script: renderRecentRequests renders rows, flags and toggle detail', async () => {
+test('page script: usage logs renders rows with baseUrl, flags and detail toggle', async () => {
     const entries = [
         {
             time: '2026-10-15T08:00:00.000Z', statusCode: 200,
-            upstream: 'primary', model: 'claude-sonnet-5',
+            upstream: 'primary', baseUrl: 'https://primary.example/api',
+            model: 'claude-sonnet-5',
             ttftMs: 850, thinkingRewritten: true, failedOver: true,
             requestHeaders: { 'x-api-key': '[REDACTED]' },
             responseHeaders: { 'content-type': 'text/event-stream' }
         },
         {
             time: '2026-10-15T07:59:00.000Z', statusCode: null,
-            upstream: 'primary', model: null,
+            upstream: 'primary', baseUrl: null, model: null,
             ttftMs: null, requestHeaders: null, responseHeaders: null
         }
     ];
@@ -5117,8 +5176,15 @@ test('page script: renderRecentRequests renders rows, flags and toggle detail', 
         if (url === '/api/upstream-health') {
             return pageJsonResponse(200, { ok: true, data: { upstreams: [], failovers: [] } });
         }
-        if (url === '/api/recent-requests') {
-            return pageJsonResponse(200, { ok: true, data: { updatedAt: null, entries } });
+        if (url.startsWith('/api/usage-logs')) {
+            return pageJsonResponse(200, {
+                ok: true,
+                data: {
+                    entries, total: entries.length, page: 1, pageSize: 50,
+                    baseUrls: ['https://primary.example:443/api'],
+                    storage: 'sqlite', maxEntries: 500000
+                }
+            });
         }
         if (url === '/api/session') return pageSessionResponse();
         throw new Error(`unexpected request: ${url}`);
@@ -5126,45 +5192,113 @@ test('page script: renderRecentRequests renders rows, flags and toggle detail', 
     await flushPageMicrotasks();
 
     const board = page.elements.recentRequestsBoard;
-    // 表头：六列；最新在前（entry[0] 为首条数据行）。
+    // 表头：七列；最新在前（entry[0] 为首条数据行）。
     const table = board.options.find((el) => el.className === 'usage-table');
     assert.ok(table);
     assert.deepEqual(
         table.options[0].options.map((th) => th.textContent),
-        ['时间', '状态', '上游', '模型', 'TTFT', '标记']
+        ['时间', '状态', '上游', 'Base URL', '模型', 'TTFT', '标记']
     );
     const first = table.options[1];
-    assert.equal(first.options.length, 6);
-    // 倒序展示：entries.reverse() 后首条数据行为原数组末项（07:59 失败请求）。
+    assert.equal(first.options.length, 7);
+    // 后端按最新在前返回：首条数据行为数组首项（08:00 成功请求）。
     // 期望时间从同一 Date 动态生成本地字段，非 UTC+8 时区也能通过。
-    const expectedTs = new Date('2026-10-15T07:59:00.000Z');
+    const expectedTs = new Date('2026-10-15T08:00:00.000Z');
     const pad2 = (n) => String(n).padStart(2, '0');
     const expectedTime = `${pad2(expectedTs.getMonth() + 1)}-${pad2(expectedTs.getDate())} `
         + `${pad2(expectedTs.getHours())}:${pad2(expectedTs.getMinutes())}:${pad2(expectedTs.getSeconds())}`;
     assert.equal(first.options[0].textContent, expectedTime);
-    assert.equal(first.options[1].textContent, '失败');
+    assert.equal(first.options[1].textContent, '200');
     assert.equal(first.options[2].textContent, 'primary');
-    assert.equal(first.options[3].textContent, '');
-    assert.equal(first.options[4].textContent, 'n/a');
-    assert.equal(first.options[5].textContent, '');
-    // 第二行：成功请求，含 💭/⇄ 标记。
+    assert.equal(first.options[3].textContent, 'https://primary.example/api');
+    assert.equal(first.options[4].textContent, 'claude-sonnet-5');
+    assert.equal(first.options[5].textContent, '850ms');
+    assert.equal(first.options[6].textContent, '💭 ⇄');
+    // 第二行：失败请求，Base URL 为空、TTFT 为 n/a。
     const second = table.options[2];
-    assert.equal(second.options[1].textContent, '200');
-    assert.equal(second.options[3].textContent, 'claude-sonnet-5');
-    assert.equal(second.options[4].textContent, '850ms');
-    assert.equal(second.options[5].textContent, '💭 ⇄');
+    assert.equal(second.options[1].textContent, '失败');
+    assert.equal(second.options[2].textContent, 'primary');
+    assert.equal(second.options[3].textContent, '');
+    assert.equal(second.options[4].textContent, '');
+    assert.equal(second.options[5].textContent, 'n/a');
+    assert.equal(second.options[6].textContent, '');
 
     // 点击展开详情行：textContent 展示脱敏头 JSON；再次点击收起（remove）。
-    await second.dispatch('click');
-    // after() 把详情行插到 second.options（mock 无真实兄弟链），而非 table。
-    const detail = second.options[6];
+    await first.dispatch('click');
+    // after() 把详情行插到 first.options（mock 无真实兄弟链），而非 table。
+    const detail = first.options[7];
     assert.equal(detail.className, 'request-detail');
     assert.match(String(detail.options[0].textContent), /请求头 /);
     assert.match(String(detail.options[0].textContent), /content-type/);
     // 模拟 DOM 兄弟链：row.nextSibling → 详情行，第二次点击走 remove 分支。
-    second.nextSibling = detail;
-    await second.dispatch('click');
+    first.nextSibling = detail;
+    await first.dispatch('click');
     assert.equal(detail.removed, true);
+});
+
+test('page script: switching to usage logs tab toggles panels', async () => {
+    const page = createPageHarness(({ url }) => {
+        if (url === '/api/bootstrap') {
+            return pageJsonResponse(200, { ok: true, data: { token: 'vm-token' } });
+        }
+        if (url === '/api/session') return pageSessionResponse();
+        if (url.startsWith('/api/usage-logs')) {
+            return pageJsonResponse(200, {
+                ok: true,
+                data: {
+                    entries: [], total: 0, page: 1, pageSize: 50,
+                    baseUrls: [], storage: 'sqlite', maxEntries: 500000
+                }
+            });
+        }
+        return pageJsonResponse(200, { ok: true, data: {} });
+    });
+    await flushPageMicrotasks();
+    assert.equal(page.elements.settingsPanel.hidden, undefined);
+    await page.elements.usageLogsTab.dispatch('click');
+    assert.equal(page.elements.settingsPanel.hidden, true);
+    assert.equal(page.elements.usageLogsPanel.hidden, false);
+    assert.equal(page.elements.usageLogsTab.attributes['aria-selected'], 'true');
+    assert.equal(page.elements.settingsTab.attributes['aria-selected'], 'false');
+    await page.elements.settingsTab.dispatch('click');
+    assert.equal(page.elements.settingsPanel.hidden, false);
+    assert.equal(page.elements.usageLogsPanel.hidden, true);
+});
+
+test('page script: usage logs Base URL filter and pagination reload', async () => {
+    const page = createPageHarness(({ url }) => {
+        if (url === '/api/bootstrap') {
+            return pageJsonResponse(200, { ok: true, data: { token: 'vm-token' } });
+        }
+        if (url === '/api/session') return pageSessionResponse();
+        if (url.startsWith('/api/usage-logs')) {
+            return pageJsonResponse(200, {
+                ok: true,
+                data: {
+                    entries: [], total: 120, page: 1, pageSize: 50,
+                    baseUrls: ['https://a.test/api', 'https://b.test/api'],
+                    storage: 'sqlite', maxEntries: 500000
+                }
+            });
+        }
+        return pageJsonResponse(200, { ok: true, data: {} });
+    });
+    await flushPageMicrotasks();
+    const firstCall = page.calls.find((call) => call.url.startsWith('/api/usage-logs'));
+    assert.equal(firstCall.url, '/api/usage-logs?page=1&pageSize=50');
+    const select = page.elements.usageLogsFilters.options.find((el) => el.id === 'usageLogsBaseUrl');
+    assert.ok(select);
+    select.value = 'https://a.test/api';
+    await select.dispatch('change');
+    await flushPageMicrotasks();
+    const filteredCall = page.calls.filter((call) => call.url.startsWith('/api/usage-logs')).pop();
+    assert.equal(filteredCall.url, '/api/usage-logs?baseUrl=https%3A%2F%2Fa.test%2Fapi&page=1&pageSize=50');
+    const next = page.elements.usageLogsFilters.options.find((el) => el.textContent === '下一页');
+    assert.ok(next);
+    await next.dispatch('click');
+    await flushPageMicrotasks();
+    const nextCall = page.calls.filter((call) => call.url.startsWith('/api/usage-logs')).pop();
+    assert.match(nextCall.url, /page=2&pageSize=50/);
 });
 
 test('API: /api/usage rejects invalid token and non-GET', async (t) => {

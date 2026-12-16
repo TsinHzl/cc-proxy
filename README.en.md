@@ -84,7 +84,7 @@ What the command does:
 1. Starts a local transparent proxy on 127.0.0.1 (random free port)
 2. Spawns `claude` with `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>` injected (all args/stdio passed through)
 3. Shuts the proxy down when claude exits (exit code passed through) and flushes the
-   runtime snapshots (upstream health / recent requests); the text summaries
+   runtime snapshots (upstream health / usage logs); the text summaries
    (requests / input / output / cache tokens / cache-hit rate, plus TTFT and total
    p50/p95 with the 5 slowest requests) are printed to stderr only with `CC_PROXY_LOG=1`
 
@@ -173,7 +173,7 @@ same index** (carrying the upstream signature), which Claude Code renders as a c
 an expanded static text block in the transcript.
 
 Other clients (curl, language SDKs, etc.) pass through untouched and are **not counted
-in local usage stats**; they still appear in the upstream status and recent-request
+in local usage stats**; they still appear in the upstream status and usage-log
 panels, but are excluded from the session latency summary.
 
 In multi-turn conversations, already-rendered thinking text in the message history is
@@ -205,15 +205,15 @@ and a save failure rolls back to the last server-authoritative state):
 - `系统提示词覆写` — off by default; replaces the `system` field of every request with the text in the box.
 - `用量展示缩放` — off by default; scales the context usage reported to Claude Code by a ratio.
 
-Read-only dashboards (fetched independently, never part of the saved settings):
+The page has two top-level tabs: `设置` (settings) and `使用日志` (usage logs). The three read-only dashboards are grouped under `使用日志`; each is fetched independently and never part of the saved settings:
 
 - **Usage dashboard (last 30 days)** — 今日 / 七天 / 一个月 range tabs, daily bar chart, per-model breakdown, cache-hit rate, cost estimate, tiered alert dot, and CSV / JSON export.
 - **Upstream status** — per-upstream success rate, TTFT p50/p95, request and failure counts, breaker badge, and the 20 most recent failover events.
-- **Recent requests** — metadata for the last requests (time / status / upstream / model / TTFT / flags); click a row to expand the redacted header summary.
+- **Usage logs** — locally persisted request metadata (time / status / upstream / Base URL / model / TTFT / flags), with exact Base URL filtering and pagination; click a row to expand the redacted header summary.
 
 The dashboard endpoints are `GET /api/usage`, `GET /api/upstream-health` and
-`GET /api/recent-requests`; when one fails, its panel degrades silently to a placeholder
-(`用量数据不可用` / `上游状态不可用` / `最近请求不可用`) and never blocks the settings page.
+`GET /api/usage-logs`; when one fails, its panel degrades silently to a placeholder
+(`用量数据不可用` / `上游状态不可用` / `使用日志不可用`) and never blocks the settings page.
 
 Full endpoint list:
 
@@ -227,7 +227,7 @@ Full endpoint list:
 | `GET` | `/api/usage` | Last 30 days of usage detail |
 | `GET` | `/api/usage/export?format=csv\|json` | Export usage |
 | `GET` | `/api/upstream-health` | Upstream health snapshot |
-| `GET` | `/api/recent-requests` | Recent requests snapshot |
+| `GET` | `/api/usage-logs?baseUrl=&page=&pageSize=` | Paginated usage logs with exact Base URL filter |
 
 > The settings page edits six switches and their associated rules; `upstreams`,
 > `alerts`, `usageAlert`, `models` and the retained `thinkingWindow` field must be
@@ -600,27 +600,17 @@ recent samples; the snapshot is debounce-flushed (500 ms) to
 `~/.cc-proxy/runtime/upstream-health.json` (write failures are silent and never block
 forwarding). When the data is unavailable the panel reads `上游状态不可用`.
 
-### Recent requests
+### Usage logs
 
-The `最近请求` panel lists metadata for the 200 most recent requests
-(`GET /api/recent-requests`; the page shows the newest 50 in reverse order): time,
-status, upstream (its `name`, or the host when unnamed), model, TTFT, and a flags
-column — `💭` means the request's thinking content was rewritten to text, `⇄` means it
-went through a failover. Clicking a row expands a detail line with the redacted request
-and response header summaries. The panel covers every forwarded request (including
-non-CC clients); intercepted Suggestion Mode requests are never forwarded, so they do
-not appear.
+The settings page has two top-level tabs: `设置` (settings) and `使用日志` (usage logs). `使用日志` gathers the 30-day usage dashboard, upstream health and the usage log table, replacing the former `最近请求` panel.
 
-The panel never contains request or response bodies. Headers are redacted at write
-time: values of `authorization` / `x-api-key` / `anthropic-api-key` / `cookie` /
-`proxy-authorization` / `set-cookie` longer than 4 characters keep only their last 4
-(`***xxxx`), while values of 4 characters or fewer (including empty) are replaced with
-`***` entirely; only `content-type` / `request-id` / `anthropic-version` response
-headers are recorded and the rest are never written. The snapshot is debounce-flushed
-(500 ms) to `~/.cc-proxy/runtime/recent-requests.json` (tmp + rename, mode 0600).
+Usage logs are persisted locally: SQLite by default (`~/.cc-proxy/usage-logs.db`, at most 500000 entries with oldest evicted), falling back to `~/.cc-proxy/usage-logs.json` (at most 200 entries) when `node:sqlite` is unavailable or fails to open. The page shows the active storage mode and cap. Write failures are silent and never block proxying; the settings page reads read-only and coexists with the proxy's WAL writes.
 
-> `~/.cc-proxy/runtime/` holds only rebuildable runtime snapshots — the whole directory
-> can be deleted and the proxy recreates it.
+Each row shows time, status code, upstream name (host when `name` is absent), full Base URL, model, TTFT and flags (`💭` thinking rewritten to text, `⇄` failed over). Clicking a row expands the redacted request and response header summary. All actually forwarded requests are covered (including non-CC clients); intercepted Suggestion Mode requests are not forwarded and never appear.
+
+The `Base URL` dropdown is built from distinct recorded full Base URLs and filters by **exact match** after normalization (clearing restores all). Results are paged 50 per page with previous / next buttons. The API `GET /api/usage-logs?baseUrl=&page=&pageSize=` returns 400 for invalid parameters.
+
+Logs **never include request or response bodies**. Headers are redacted at write time: `authorization` / `x-api-key` / `anthropic-api-key` / `cookie` / `proxy-authorization` / `set-cookie` keep only the last 4 characters when longer than 4 (`***xxxx`) and become `***` otherwise; response headers only record `content-type` / `request-id` / `anthropic-version`.
 
 ### Debug request log
 
@@ -650,7 +640,7 @@ All state lives under `~/.cc-proxy/`:
 | `usage.json.imported` | History import backup | The original file renamed after a successful one-time SQLite import; present only after an import |
 | `captured-system-prompt.json` | Captured CC default system prompt | Always the pre-override original; deleted files are re-captured by later proxy sessions (not rebuilt within the running one) |
 | `runtime/upstream-health.json` | Health / breaker / failover snapshot | Safe to delete the whole `runtime/` directory; the proxy rebuilds it |
-| `runtime/recent-requests.json` | Recent request snapshot | Same as above |
+| `usage-logs.db` / `usage-logs.json` | Usage logs | SQLite preferred (at most 500000 entries), JSON fallback (200 entries) |
 | `logs/` | Per-request logs from `CC_PROXY_DEBUG=1` | Safe to delete |
 
 ## Environment variables
@@ -681,12 +671,12 @@ node --test --test-name-pattern="历史剥离" test/thinking-text.test.mjs  # fi
 | Path | Purpose |
 |---|---|
 | `bin/claude-proxy.js` | CLI entry: --version / --setting / start proxy → inject env → spawn claude; exit summary and runtime snapshot flush |
-| `bin/settings-web.js` | `--setting` local web page, protected API (settings / usage / upstream health / recent requests / export) and browser launch |
+| `bin/settings-web.js` | `--setting` local web page, protected API (settings / usage / upstream health / usage logs / export) and browser launch |
 | `bin/settings-page.js` | Settings page HTML: template + inline script + styles, bootstrap nonce injection |
 | `bin/settings-page-targetlist.js` | Target-upstream list factory (shared by usageScale / effortOverride / forwardSuggestionMode; per-row level, ratio and forward-policy select, plus label input) |
 | `bin/settings-page-usage.js` | Usage dashboard script fragment (range tabs, export, alert dot, storage-mode badge) |
 | `bin/settings-page-health.js` | Upstream status board script fragment (success rate / TTFT / breaker badge / failover list) |
-| `bin/settings-page-recent-requests.js` | Recent requests table script fragment (with redacted-header detail expansion) |
+| `bin/settings-page-recent-requests.js` | Usage logs table script fragment (Base URL filter, pagination, redacted-header detail expansion) |
 | `bin/settings-session.js` | Settings page SSE lease, timers, socket tracking and shutdown flow |
 | `bin/settings-cli.js` | Legacy terminal settings menu (no longer invoked by the CLI) |
 | `install.sh` / `uninstall.sh` | One-click install / uninstall scripts (`npm link` / `npm unlink -g`; keeps `~/.cc-proxy` data) |
@@ -696,7 +686,7 @@ node --test --test-name-pattern="历史剥离" test/thinking-text.test.mjs  # fi
 | `src/upstream-breaker.js` | Upstream circuit breaker (3 consecutive failures → open → 30s cooldown → half-open probe recovery), used by routing and the settings-page badge |
 | `src/upstream-health.js` | Upstream health stats (rolling success rate / TTFT samples / failover events) → `runtime/upstream-health.json` |
 | `src/base-url-match.js` | Targeting primitives (base URL normalization, segment-prefix hit test, three-state resolution; shared by all three features) |
-| `src/request-log.js` | Recent-request ring buffer (200 entries, redacted headers, no bodies) → `runtime/recent-requests.json` |
+| `src/request-log.js` | Persisted usage logs (SQLite up to 500000 entries, JSON fallback 200; redacted headers, no bodies; Base URL filter and pagination) |
 | `src/settings.js` | Config read/write (`~/.cc-proxy/config.json`), missing/corrupt falls back to defaults |
 | `src/suggestion-mode.js` | Suggestion request detection and empty-response building (streaming/non-streaming) |
 | `src/system-prompt.js` | System prompt capture and override (string / blocks forms) |

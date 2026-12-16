@@ -691,6 +691,7 @@ export function createProxyServer({
             const recordRequestLog = (overrides = {}) => {
                 requestLog?.record({
                     upstreamId: activeUpstreamId,
+                    baseUrl: activeUpstreamBase,
                     ttftMs: ttfbAt ? ttfbAt - requestStartedAt.getTime() : 0,
                     failedOver: failedOverFlag,
                     requestHeaders: req.headers,

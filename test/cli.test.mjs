@@ -72,6 +72,7 @@ test('normal startup injects proxy settings but does not pass adapter keys to Cl
     server.address = () => ({ port: 4321 });
     server.close = () => {};
 
+    const requestLog = { record() {}, flushNow() {}, close() {} };
     await main({
         argv: ['node', BIN],
         readSettings: () => ({
@@ -81,6 +82,7 @@ test('normal startup injects proxy settings but does not pass adapter keys to Cl
             effortOverride: { enabled: true, level: 'medium' },
             alerts: { dailyTokens: 0 }
         }),
+        createRequestLog: () => requestLog,
         createProxy: (options) => {
             proxyOptions = options;
             return server;
@@ -97,6 +99,7 @@ test('normal startup injects proxy settings but does not pass adapter keys to Cl
     assert.equal(proxyOptions.forwardSuggestionMode, true);
     assert.equal(proxyOptions.thinkingAsText, false);
     assert.deepEqual(proxyOptions.effortOverride, { enabled: true, level: 'medium' });
+    assert.equal(proxyOptions.requestLog, requestLog);
     assert.equal(spawnOptions.env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:4321');
 });
 
@@ -123,6 +126,7 @@ test('startup banner warns when today usage exceeds alerts.dailyTokens', async (
         argv: ['node', BIN],
         readSettings: () => ({ alerts: { dailyTokens: 500 } }),
         createTracker: (opts) => createUsageTracker({ usageFile, ...opts }),
+        createRequestLog: () => ({ record() {}, flushNow() {}, close() {} }),
         importHistory: async () => ({ ok: true, imported: 0 }),
         createProxy: () => server,
         spawnProcess: () => new EventEmitter(),
@@ -157,6 +161,7 @@ test('no warning when usage under threshold or alerts unconfigured', (t) => {
             argv: ['node', BIN],
             readSettings: () => ({ alerts }),
             createTracker: (opts) => createUsageTracker({ usageFile, ...opts }),
+            createRequestLog: () => ({ record() {}, flushNow() {}, close() {} }),
             importHistory: async () => ({ ok: true, imported: 0 }),
             createProxy: () => server,
             spawnProcess: () => new EventEmitter(),
@@ -185,6 +190,7 @@ test('exit summary includes cache-hit rate, n/a when no denominator', async (t) 
         argv: ['node', BIN],
         readSettings: () => ({ alerts: { dailyTokens: 0 } }),
         createTracker: (opts) => createUsageTracker({ usageFile, ...opts }),
+        createRequestLog: () => ({ record() {}, flushNow() {}, close() {} }),
         importHistory: async () => ({ ok: true, imported: 0 }),
         createProxy: () => server,
         spawnProcess: () => {

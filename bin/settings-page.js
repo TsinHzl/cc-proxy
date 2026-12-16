@@ -4,7 +4,7 @@
 import { OPENAI_HTML, OPENAI_SCRIPT } from './settings-page-openai.js';
 import { USAGE_BOARD_SCRIPT } from './settings-page-usage.js';
 import { HEALTH_BOARD_SCRIPT } from './settings-page-health.js';
-import { RECENT_REQUESTS_SCRIPT } from './settings-page-recent-requests.js';
+import { USAGE_LOGS_SCRIPT } from './settings-page-recent-requests.js';
 import {
     EFFORT_OMIT_TARGET_LIST,
     EFFORT_TARGET_LIST,
@@ -132,6 +132,15 @@ textarea:disabled { cursor: wait; opacity: .62; }
 .usage-export-btn { padding: 3px 12px; font-size: 12px; border: 1px solid var(--border); border-radius: 12px; background: transparent; color: var(--muted); cursor: pointer; }
 .usage-export-btn:hover { border-color: var(--accent); color: var(--accent); }
 .usage-storage { margin: 0 4px 8px; font-size: 12px; color: var(--muted); }
+.view-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+.view-tab { padding: 5px 16px; font-size: 13px; border: 1px solid var(--border); border-radius: 16px; background: transparent; color: var(--muted); cursor: pointer; }
+.view-tab:hover:not(.active) { border-color: var(--accent); color: var(--accent); }
+.view-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.view-tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.view-panel[hidden] { display: none; }
+#usageLogsFilters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 4px 8px; }
+#usageLogsFilters .usage-summary,
+#usageLogsFilters .usage-storage { margin: 0; }
 @media (max-width: 640px) {
     main { width: calc(100% - 24px); padding: 12px 0; }
     header { display: block; }
@@ -146,6 +155,13 @@ const PAGE_BODY = `
         <h1>设置</h1>
         <p>配置切换后立即保存，并在下次启动会话生效</p>
     </header>
+    <nav class="view-tabs" role="tablist" aria-label="页面切换">
+        <button id="settingsTab" type="button" class="view-tab active" role="tab"
+            aria-selected="true" aria-controls="settingsPanel">设置</button>
+        <button id="usageLogsTab" type="button" class="view-tab" role="tab"
+            aria-selected="false" aria-controls="usageLogsPanel">使用日志</button>
+    </nav>
+    <div id="settingsPanel" class="view-panel" role="tabpanel" aria-labelledby="settingsTab">
     <p class="section-title">服务</p>
     <section class="card" aria-label="服务设置">
         <div class="setting">
@@ -226,6 +242,8 @@ const PAGE_BODY = `
         </div>
     </section>
 ` + OPENAI_HTML + `
+    </div>
+    <div id="usageLogsPanel" class="view-panel" role="tabpanel" aria-labelledby="usageLogsTab" hidden>
     <p class="section-title">用量看板（近 30 天）</p>
     <section class="card usage-card" aria-label="用量看板">
         <div id="usageBoard" aria-live="polite">
@@ -238,12 +256,14 @@ const PAGE_BODY = `
             <p id="healthPlaceholder" class="usage-empty">上游状态加载中…</p>
         </div>
     </section>
-    <p class="section-title">最近请求</p>
-    <section class="card usage-card" aria-label="最近请求">
+    <p class="section-title">使用日志</p>
+    <section class="card usage-card" aria-label="使用日志">
+        <div id="usageLogsFilters"></div>
         <div id="recentRequestsBoard" aria-live="polite">
-            <p id="recentRequestsPlaceholder" class="usage-empty">最近请求加载中…</p>
+            <p id="recentRequestsPlaceholder" class="usage-empty">使用日志加载中…</p>
         </div>
     </section>
+    </div>
     <p id="status" class="status" role="status" aria-live="polite"></p>
 </main>
 `;
@@ -259,6 +279,24 @@ const PAGE_SCRIPT = `
     // 是否存在进行中的 PATCH 保存。
     let saving = false;
     const status = document.getElementById('status');
+    // 顶层视图切换：设置与使用日志共用同一页面 DOM，只切换面板显隐。
+    const VIEW_TABS = ['settings', 'usageLogs'];
+    function activateView(name) {
+        for (const key of VIEW_TABS) {
+            const tab = document.getElementById(key + 'Tab');
+            const panel = document.getElementById(key + 'Panel');
+            const active = key === name;
+            if (tab) {
+                tab.classList.toggle('active', active);
+                tab.setAttribute('aria-selected', active ? 'true' : 'false');
+            }
+            if (panel) panel.hidden = !active;
+        }
+    }
+    for (const key of VIEW_TABS) {
+        const tab = document.getElementById(key + 'Tab');
+        if (tab) tab.addEventListener('click', () => activateView(key));
+    }
     // 布尔开关字段；effortOverride / systemPromptOverride / usageScale 为嵌套字段。
     const switchFields = [
         'forwardSuggestionMode',
@@ -766,13 +804,13 @@ const PAGE_SCRIPT = `
         return response.body;
     }
 
-` + buildTargetListScript(TARGET_LISTS) + OPENAI_SCRIPT + USAGE_BOARD_SCRIPT + HEALTH_BOARD_SCRIPT + RECENT_REQUESTS_SCRIPT + `
+` + buildTargetListScript(TARGET_LISTS) + OPENAI_SCRIPT + USAGE_BOARD_SCRIPT + HEALTH_BOARD_SCRIPT + USAGE_LOGS_SCRIPT + `
 
     async function initialize() {
         await bootstrap();
         loadUsageBoard();
         loadUpstreamHealth();
-        loadRecentRequests();
+        loadUsageLogs();
         const [, body] = await Promise.all([load(), openLease()]);
         leaseActive = true;
         setDisabled(false);

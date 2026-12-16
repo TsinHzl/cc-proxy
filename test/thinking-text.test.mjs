@@ -14,7 +14,7 @@ import {
     MAX_THINKING_TEXT_RESPONSE_BYTES
 } from '../src/thinking-text.js';
 import { createProxyServer } from '../src/proxy.js';
-import { createRequestLogTracker } from '../src/request-log.js';
+import { createUsageLogStore } from '../src/request-log.js';
 import { resolveUpstream } from '../src/upstream.js';
 
 const ANSI_DIM = '\x1b[2m';
@@ -431,8 +431,8 @@ test('proxy e2e: request log flags thinkingRewritten via onThinkingSeen', async 
     ];
     const upstream = await startMockUpstream(upstreamEvents);
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-proxy-thinking-flag-'));
-    const logFile = path.join(home, 'recent-requests.json');
-    const requestLog = createRequestLogTracker({ file: logFile, debounceMs: 0 });
+    const logFile = path.join(home, 'usage-logs.db');
+    const requestLog = await createUsageLogStore({ file: logFile });
     const proxy = createProxyServer({
         baseUrlEnv: `http://127.0.0.1:${upstream.address().port}`,
         requestLog
@@ -450,13 +450,14 @@ test('proxy e2e: request log flags thinkingRewritten via onThinkingSeen', async 
         // 输出流中原始无初始字段的 thinking start 已被吞掉，先后输出惰性 text 块与带完整初始字段的折叠 thinking 块。
         assert.ok(raw.includes('"content_block":{"type":"text"'), 'text block emitted');
         assert.ok(!raw.includes('"content_block":{"type":"thinking"}'), 'raw upstream thinking start swallowed');
-        requestLog.flushNow();
-        const snapshot = JSON.parse(fs.readFileSync(logFile, 'utf8'));
-        assert.equal(snapshot.entries.length, 1);
+        const snapshot = requestLog.query({ page: 1, pageSize: 10 });
+        assert.equal(snapshot.total, 1);
         assert.equal(snapshot.entries[0].thinkingRewritten, true);
         assert.equal(snapshot.entries[0].failedOver, false);
         assert.equal(snapshot.entries[0].model, 'claude-sonnet-5');
+        assert.equal(snapshot.entries[0].baseUrl, `http://127.0.0.1:${upstream.address().port}`);
         assert.ok(Number.isFinite(snapshot.entries[0].ttftMs) && snapshot.entries[0].ttftMs >= 0);
+        requestLog.close();
     } finally {
         // 等待连接排空，keep-alive 句柄残留会拖慢测试进程退出（与同文件
         // 集成测试的 await close 模式保持一致）。

@@ -77,7 +77,7 @@ cc-proxy -p "解释这段代码"    # 非交互模式同样可用
 1. 在 127.0.0.1 起一个本地透明代理（随机可用端口）
 2. 注入 `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>` 后 spawn `claude`（全部参数/stdio 透传）
 3. claude 退出后代理随之退出（退出码透传），同步 flush 运行时快照（上游状态 /
-   最近请求）；文本总结（请求数 / 输入 / 输出 / 缓存读写 tokens / 缓存命中率，
+   使用日志）；文本总结（请求数 / 输入 / 输出 / 缓存读写 tokens / 缓存命中率，
    以及 TTFT 与总耗时 p50/p95、最慢 5 条）仅在 `CC_PROXY_LOG=1` 时打印到 stderr
 
 ### 指定上游
@@ -153,7 +153,7 @@ key）。全部上游失败时，客户端收到最后一个错误响应。`name
 折叠。这样既保留了逐行流式的观感，又不给正文留下展开的静态文本。
 
 其他客户端（curl、各语言 SDK 等）流量原样透传，不做任何改写，也**不计入本地
-用量统计**；它们仍会出现在「上游状态」「最近请求」看板，但不参与会话延迟汇总。
+用量统计**；它们仍会出现在「使用日志」标签页的「上游状态」「使用日志」看板，但不参与会话延迟汇总。
 
 多轮对话中，历史消息里已渲染的思考文本会在转发前剥离，避免上下文膨胀；缺少
 有效 `signature` 的 thinking 块会被直接丢弃，避免第三方网关回传时触发上游签名
@@ -177,13 +177,13 @@ cc-proxy --setting
 - `系统提示词覆写`：默认关闭；开启后所有请求的 system 提示词被替换为输入框内容。
 - `用量展示缩放`：默认关闭；开启后按比例缩放返回给 Claude Code 的上下文用量（详见下方小节）。
 
-三个只读看板各自独立请求，数据来自代理运行时快照，不参与保存：
+页面顶部提供「设置」与「使用日志」两个标签：设置项留在「设置」，三个只读看板集中展示在「使用日志」。三个看板各自独立请求，数据来自代理运行时快照，不参与保存：
 
 - **用量看板（近 30 天）**：今日 / 七天 / 一个月三个时间维度切换、每日柱状图、按模型统计、缓存命中率与费用估算、分级告警红点，以及 CSV / JSON 导出（详见下方小节）。
 - **上游状态**：各上游成功率、TTFT p50/p95、请求与失败次数、熔断徽标，以及最近 20 条故障转移事件。
-- **最近请求**：最近请求的元数据（时间 / 状态 / 上游 / 模型 / TTFT / 标记），点击行可展开脱敏后的头摘要。
+- **使用日志**：本地持久化的请求元数据（时间 / 状态 / 上游 / Base URL / 模型 / TTFT / 标记），支持 Base URL 下拉精确筛选与分页，点击行可展开脱敏后的头摘要。
 
-看板接口为 `GET /api/usage`、`GET /api/upstream-health`、`GET /api/recent-requests`；任一失败时静默降级为占位文案（「用量数据不可用」「上游状态不可用」「最近请求不可用」），绝不阻断设置功能。
+看板接口为 `GET /api/usage`、`GET /api/upstream-health`、`GET /api/usage-logs`；任一失败时静默降级为占位文案（「用量数据不可用」「上游状态不可用」「使用日志不可用」），绝不阻断设置功能。
 
 完整接口清单：
 
@@ -197,7 +197,7 @@ cc-proxy --setting
 | `GET` | `/api/usage` | 近 30 天用量明细 |
 | `GET` | `/api/usage/export?format=csv\|json` | 导出用量 |
 | `GET` | `/api/upstream-health` | 上游健康快照 |
-| `GET` | `/api/recent-requests` | 最近请求快照 |
+| `GET` | `/api/usage-logs?baseUrl=&page=&pageSize=` | 使用日志分页查询（Base URL 精确筛选） |
 
 > 设置页可编辑六个开关及对应规则；`upstreams`、`alerts`、`usageAlert`、
 > `models` 以及保留字段 `thinkingWindow` 需手改 `config.json`。
@@ -399,13 +399,17 @@ cc-proxy --setting
 
 统计为**被动埋点**：只记录代理真实转发过的请求（含非 CC 客户端），绝不向上游发送探活请求；上游标识取配置的 `name`，缺省用 host。TTFT 样本仅保留最近 500 条，快照防抖 500ms 合并落盘到 `~/.cc-proxy/runtime/upstream-health.json`（写失败静默，不阻塞转发）。数据不可用时面板显示「上游状态不可用」。
 
-### 最近请求
+### 使用日志
 
-设置页「最近请求」面板展示最近 200 条请求的元数据（`GET /api/recent-requests`，页面倒序展示最新 50 条）：时间、状态码、命中上游（`name` 缺省为 host）、模型、TTFT，以及标记列——`💭` 表示该请求的思考内容被改写为文本，`⇄` 表示经过故障转移。点击任一行可展开详情，显示脱敏后的请求头与响应头摘要。面板覆盖所有实际转发的请求（含非 CC 客户端）；被拦截的 Suggestion Mode 请求不转发，因此不会出现在面板中。
+设置页顶部提供「设置」与「使用日志」两个标签。「使用日志」集中展示用量看板（近 30 天）、上游状态与使用日志表；使用日志替代原「最近请求」面板。
 
-面板**不含请求体与响应体**。头摘要在写入时脱敏：`authorization` / `x-api-key` / `anthropic-api-key` / `cookie` / `proxy-authorization` / `set-cookie` 的值超过 4 位时只保留末 4 位（`***xxxx`），4 位及以下（含空值）整体替换为 `***`；响应头只记录 `content-type` / `request-id` / `anthropic-version`，其余头不落盘。快照防抖 500ms 落盘到 `~/.cc-proxy/runtime/recent-requests.json`（tmp + rename 原子替换、mode 0600）。
+使用日志本地持久化，默认 `SQLite`（`~/.cc-proxy/usage-logs.db`，最多保留 500000 条，超限淘汰最旧）；环境不支持 `node:sqlite` 或打开失败时回退 JSON 文件 `~/.cc-proxy/usage-logs.json`（最多保留 200 条），页面标注当前存储模式与上限。写入失败静默，不阻塞代理转发；设置页以只读方式查询，与代理 WAL 读写互不阻塞。
 
-> `~/.cc-proxy/runtime/` 仅存放可重建的运行时快照，可整目录删除，代理会自行重建。
+表格字段为时间、状态码、上游名称（`name` 缺省为 host）、完整 Base URL、模型、TTFT 与标记（`💭` 思考文本化、`⇄` 故障转移）；点击行展开脱敏后的请求头与响应头摘要。覆盖所有实际转发的请求（含非 CC 客户端）；被拦截的 Suggestion Mode 请求不转发，不会出现在日志中。
+
+「Base URL」下拉从已记录的完整 Base URL 去重生成，选择后按该值**精确匹配**筛选（归一化后比较，清空恢复全部），按页查看（每页 50 条，支持上一页 / 下一页）。日志接口 `GET /api/usage-logs?baseUrl=&page=&pageSize=` 参数非法返回 400。
+
+日志**不含请求体与响应体**。头摘要在写入时脱敏：`authorization` / `x-api-key` / `anthropic-api-key` / `cookie` / `proxy-authorization` / `set-cookie` 的值超过 4 位时只保留末 4 位（`***xxxx`），4 位及以下（含空值）整体替换为 `***`；响应头只记录 `content-type` / `request-id` / `anthropic-version`，其余头不落盘。
 
 ### Debug 请求日志
 
@@ -431,7 +435,7 @@ CC_PROXY_DEBUG=1 cc-proxy
 | `usage.json.imported` | 历史导入备份 | 首次导入 SQLite 成功后原文件改名备份，仅导入场景存在 |
 | `captured-system-prompt.json` | 捕获的 CC 默认系统提示词 | 始终记录覆写前的原始值；删除后由后续代理会话重新捕获（同一会话内不回溯重建） |
 | `runtime/upstream-health.json` | 上游健康 / 熔断 / 切换事件快照 | 可整目录删除，代理会重建 |
-| `runtime/recent-requests.json` | 最近请求快照 | 同上 |
+| `usage-logs.db` / `usage-logs.json` | 使用日志 | `SQLite` 优先（最多 500000 条），不可用时回退 JSON（最多 200 条） |
 | `logs/` | `CC_PROXY_DEBUG=1` 的请求级日志 | 可随时删除 |
 
 ## 环境变量
@@ -461,12 +465,12 @@ node --test --test-name-pattern="历史剥离" test/thinking-text.test.mjs  # �
 | 路径 | 说明 |
 |---|---|
 | `bin/claude-proxy.js` | CLI 入口：--version / --setting / 起代理 → 注入 env → spawn claude；退出汇总与运行时快照 flush |
-| `bin/settings-web.js` | `--setting` 本地 Web 页面、受保护 API（设置读写 / 用量 / 上游状态 / 最近请求 / 导出）与浏览器启动 |
+| `bin/settings-web.js` | `--setting` 本地 Web 页面、受保护 API（设置读写 / 用量 / 上游状态 / 使用日志 / 导出）与浏览器启动 |
 | `bin/settings-page.js` | 设置页 HTML：模板 + 内联脚本 + 样式，bootstrap nonce 注入 |
 | `bin/settings-page-targetlist.js` | 定向目标上游列表工厂（usageScale / effortOverride / forwardSuggestionMode 共用，含每行档位、比例、转发策略下拉与备注输入） |
 | `bin/settings-page-usage.js` | 用量看板脚本片段（Tab 切换、导出、告警红点、存储模式徽标） |
 | `bin/settings-page-health.js` | 上游状态看板脚本片段（成功率 / TTFT / 熔断徽标 / 故障转移列表） |
-| `bin/settings-page-recent-requests.js` | 最近请求表脚本片段（含脱敏头详情展开） |
+| `bin/settings-page-recent-requests.js` | 使用日志表脚本片段（Base URL 筛选、分页、含脱敏头详情展开） |
 | `bin/settings-session.js` | 设置页 SSE 租约、定时器、socket 跟踪与关闭流程 |
 | `bin/settings-cli.js` | 旧终端设置菜单实现（当前 CLI 不再调用） |
 | `install.sh` / `uninstall.sh` | 一键安装 / 卸载脚本（`npm link` / `npm unlink -g`，保留 `~/.cc-proxy` 数据） |
@@ -476,7 +480,7 @@ node --test --test-name-pattern="历史剥离" test/thinking-text.test.mjs  # �
 | `src/upstream-breaker.js` | 上游熔断器（连续失败≥3 → open → 30s 冷却 → half-open 探测恢复），供选路过滤与设置页徽标 |
 | `src/upstream-health.js` | 上游健康统计（滚动成功率 / TTFT 样本 / 故障转移事件）→ `runtime/upstream-health.json` |
 | `src/base-url-match.js` | 定向匹配原语（base URL 规范化、段前缀命中、三态解析；三特性共用） |
-| `src/request-log.js` | 最近请求环形缓冲 200 条（头脱敏、不含 body）→ `runtime/recent-requests.json` |
+| `src/request-log.js` | 使用日志本地持久化（SQLite 最多 500000 条、JSON 回退 200 条；头脱敏、不含 body；Base URL 筛选与分页） |
 | `src/settings.js` | 配置读写（`~/.cc-proxy/config.json`），缺失/损坏回退默认值 |
 | `src/suggestion-mode.js` | 建议请求识别与空响应构建（流式/非流式） |
 | `src/system-prompt.js` | 系统提示词捕获与覆写（string / blocks 双形态） |

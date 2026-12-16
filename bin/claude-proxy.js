@@ -14,7 +14,7 @@ import { createUsageStore, importJsonHistory } from '../src/usage-store.js';
 import { createLatencyTracker, formatLatencySummary } from '../src/latency.js';
 import { createUpstreamHealthTracker } from '../src/upstream-health.js';
 import { createUpstreamBreaker } from '../src/upstream-breaker.js';
-import { createRequestLogTracker } from '../src/request-log.js';
+import { createUsageLogStore } from '../src/request-log.js';
 import { cacheHitRate } from '../src/pricing.js';
 import { readConfig } from '../src/settings.js';
 import { createSystemPromptCapture, capturedSystemPromptPath } from '../src/system-prompt.js';
@@ -59,6 +59,7 @@ export async function main({
     createProxy = createProxyServer,
     spawnProcess = spawn,
     createTracker = createUsageStore,
+    createRequestLog = createUsageLogStore,
     importHistory = importJsonHistory,
     createLatency = createLatencyTracker,
     warn = (msg) => logger.warn(msg)
@@ -92,9 +93,8 @@ export async function main({
     // 快照落盘时附带 breaker 状态供设置页展示。
     const upstreamBreaker = createUpstreamBreaker();
     const upstreamHealth = createUpstreamHealthTracker({ breaker: upstreamBreaker });
-    // 最近请求日志（被动埋点）：环形缓冲 200 条 + 防抖落盘
-    // ~/.cc-proxy/runtime/recent-requests.json，供设置页只读展示。
-    const requestLogTracker = createRequestLogTracker();
+    // 使用日志：SQLite 优先、JSON 回退，本地持久化最多 50 万条。
+    const requestLog = await createRequestLog();
     const settings = readSettings();
     const { forwardSuggestionMode, thinkingAsText, effortOverride, systemPromptOverride, usageScale } = settings;
     // 当日用量告警：仅当 config 配置了 alerts.dailyTokens（> 0）且当日累计
@@ -115,7 +115,7 @@ export async function main({
         latencyTracker,
         upstreamHealth,
         upstreamBreaker,
-        requestLog: requestLogTracker,
+        requestLog,
         forwardSuggestionMode,
         thinkingAsText,
         effortOverride,
@@ -162,7 +162,7 @@ export async function main({
             // 进程退出同步 flush 最终健康快照（绕过防抖定时器）。
             // 落盘属尽力而为：磁盘 I/O 抛错不得阻断 server.close / process.exit，
             // 否则 Ctrl-C 后进程挂死只能 kill -9。
-            for (const flush of [upstreamHealth.flushNow, requestLogTracker.flushNow]) {
+            for (const flush of [upstreamHealth.flushNow, () => requestLog.flushNow(), () => requestLog.close()]) {
                 try {
                     flush();
                 } catch (err) {

@@ -1,8 +1,12 @@
-// 最近请求表脚本片段：由 settings-page.js 拼接进唯一内联 <script>，与主脚本
+// 使用日志表脚本片段：由 settings-page.js 拼接进唯一内联 <script>，与主脚本
 // 共享同一 IIFE 闭包（headers / show / document / fetch 等）。
 // 约束：本文件为模板字符串字面量，内部禁止使用反引号模板串（用 '+' 拼接）。
-export const RECENT_REQUESTS_SCRIPT = `
-    // 最近请求表：读 /api/recent-requests 落盘文件，失败静默降级，绝不阻断设置功能。
+export const USAGE_LOGS_SCRIPT = `
+    // 使用日志表：读 /api/usage-logs 本地持久化数据，支持 Base URL 精确筛选与分页。
+    let usageLogsBaseUrl = '';
+    let usageLogsPage = 1;
+    let usageLogsPageSize = 50;
+
     function formatRequestTime(iso) {
         // 快照 time 为 ISO 字符串：只显示 月-日 时:分:秒，解析失败原样返回。
         const d = typeof iso === 'string' ? new Date(iso) : null;
@@ -17,7 +21,7 @@ export const RECENT_REQUESTS_SCRIPT = `
         return String(statusCode);
     }
 
-    // 单行表格：时间 · 状态 · 上游 · 模型 · TTFT · 💭/切换标记；全部
+    // 单行表格：时间 · 状态 · 上游 · Base URL · 模型 · TTFT · 💭/切换标记；全部
     // textContent 渲染防注入（与上游状态表同口径）。
     function renderRecentRequestRow(table, entry) {
         const row = document.createElement('tr');
@@ -25,6 +29,7 @@ export const RECENT_REQUESTS_SCRIPT = `
             formatRequestTime(entry?.time),
             formatRequestStatus(entry?.statusCode),
             String(entry?.upstream ?? ''),
+            String(entry?.baseUrl ?? ''),
             String(entry?.model ?? ''),
             formatMs(entry?.ttftMs)
         ];
@@ -63,38 +68,104 @@ export const RECENT_REQUESTS_SCRIPT = `
         if (entries.length === 0) {
             const empty = document.createElement('p');
             empty.className = 'usage-empty';
-            empty.textContent = '暂无最近请求数据';
+            empty.textContent = '暂无使用日志数据';
             board.appendChild(empty);
             return;
         }
         const table = document.createElement('table');
         table.className = 'usage-table';
         const head = document.createElement('tr');
-        for (const label of ['时间', '状态', '上游', '模型', 'TTFT', '标记']) {
+        for (const label of ['时间', '状态', '上游', 'Base URL', '模型', 'TTFT', '标记']) {
             const th = document.createElement('th');
             th.textContent = label;
             head.appendChild(th);
         }
         table.appendChild(head);
-        // 最新在前（环形缓冲 push 追加，倒序展示）。
-        for (const entry of entries.slice(-50).reverse()) {
+        // 最新在前（后端按 id 倒序返回分页数据）。
+        for (const entry of entries) {
             if (entry && typeof entry === 'object') renderRecentRequestRow(table, entry);
         }
         board.appendChild(table);
     }
 
-    async function loadRecentRequests() {
+    function renderUsageLogsFilters(data) {
+        const filterRow = document.getElementById('usageLogsFilters');
+        if (!filterRow) return;
+        filterRow.textContent = '';
+        const select = document.createElement('select');
+        select.id = 'usageLogsBaseUrl';
+        select.setAttribute('aria-label', '按 Base URL 筛选');
+        const all = document.createElement('option');
+        all.value = '';
+        all.textContent = '全部 Base URL';
+        select.appendChild(all);
+        const options = Array.isArray(data?.baseUrls) ? data.baseUrls : [];
+        for (const value of options) {
+            const option = document.createElement('option');
+            option.value = value;
+            option.textContent = value;
+            select.appendChild(option);
+        }
+        select.value = usageLogsBaseUrl;
+        select.addEventListener('change', () => {
+            usageLogsBaseUrl = select.value;
+            usageLogsPage = 1;
+            loadUsageLogs();
+        });
+        filterRow.appendChild(select);
+        const summary = document.createElement('span');
+        summary.className = 'usage-summary';
+        const total = Number.isInteger(data?.total) ? data.total : 0;
+        summary.textContent = '共 ' + total + ' 条 · 第 ' + usageLogsPage + ' 页';
+        filterRow.appendChild(summary);
+        const prev = document.createElement('button');
+        prev.type = 'button';
+        prev.className = 'usage-export-btn';
+        prev.textContent = '上一页';
+        prev.disabled = usageLogsPage <= 1;
+        prev.addEventListener('click', () => {
+            if (usageLogsPage <= 1) return;
+            usageLogsPage -= 1;
+            loadUsageLogs();
+        });
+        filterRow.appendChild(prev);
+        const next = document.createElement('button');
+        next.type = 'button';
+        next.className = 'usage-export-btn';
+        next.textContent = '下一页';
+        next.disabled = usageLogsPage * usageLogsPageSize >= total;
+        next.addEventListener('click', () => {
+            if (usageLogsPage * usageLogsPageSize >= total) return;
+            usageLogsPage += 1;
+            loadUsageLogs();
+        });
+        filterRow.appendChild(next);
+        const badge = document.createElement('span');
+        badge.className = 'usage-storage';
+        badge.textContent = '存储模式：' + (data?.storage === 'sqlite' ? 'SQLite' : 'JSON')
+            + (Number.isInteger(data?.maxEntries) ? ' · 上限 ' + data.maxEntries + ' 条' : '');
+        filterRow.appendChild(badge);
+    }
+
+    async function loadUsageLogs() {
         try {
-            const response = await fetch('/api/recent-requests', { headers });
-            if (!response.ok) throw new Error('recent-requests http ' + response.status);
+            let query = 'page=' + encodeURIComponent(String(usageLogsPage))
+                + '&pageSize=' + encodeURIComponent(String(usageLogsPageSize));
+            if (usageLogsBaseUrl) {
+                query = 'baseUrl=' + encodeURIComponent(usageLogsBaseUrl) + '&' + query;
+            }
+            const response = await fetch('/api/usage-logs?' + query, { headers });
+            if (!response.ok) throw new Error('usage-logs http ' + response.status);
             const { data } = await response.json();
+            usageLogsPageSize = Number.isInteger(data?.pageSize) ? data.pageSize : usageLogsPageSize;
+            renderUsageLogsFilters(data);
             renderRecentRequests(data);
         } catch {
             const board = document.getElementById('recentRequestsBoard');
             board.textContent = '';
             const empty = document.createElement('p');
             empty.className = 'usage-empty';
-            empty.textContent = '最近请求不可用';
+            empty.textContent = '使用日志不可用';
             board.appendChild(empty);
         }
     }

@@ -1,17 +1,24 @@
-// request-log 测试（tasks.md T8）：脱敏单元测试（含缺失头、短值边界、
-// 落盘文件无原文）+ 环形覆盖测试（201 条后恒 200）。
+// request-log 测试：脱敏单元测试（含缺失头、短值边界、落盘文件无原文）+
+// 使用日志存储 SQLite 优先 / JSON 回退、Base URL 精确筛选与分页、超限淘汰。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-    createRequestLogTracker,
-    readRequestLog,
+    createUsageLogStore,
     redactHeaderValue,
     redactHeaders,
-    defaultRequestLogPath
+    defaultUsageLogPath,
+    USAGE_LOG_MAX_ENTRIES
 } from '../src/request-log.js';
+
+let sqliteModule = null;
+try {
+    sqliteModule = await import('node:sqlite');
+} catch {
+    sqliteModule = null;
+}
 
 function tmpFile(t, name) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-proxy-reqlog-'));
@@ -76,124 +83,117 @@ test('redactHeaders: null/非对象/空对象 → 空对象', () => {
     assert.deepEqual(redactHeaders({}), {});
 });
 
-// ---------- 环形缓冲 ----------
+// ---------- SQLite 存储 ----------
 
-test('request-log: 环形覆盖 — 201 条后恒 200 条，最旧被淘汰', (t) => {
-    const tracker = createRequestLogTracker({ file: tmpFile(t, 'log.json'), now });
-    for (let i = 1; i <= 201; i++) {
-        tracker.record({ upstreamId: 'up', statusCode: 200, model: `m${i}` });
-    }
-    const snap = tracker.getSnapshot();
-    assert.equal(snap.entries.length, 200);
-    // 最旧的 m1 被淘汰，保留 m2..m201。
-    assert.equal(snap.entries[0].model, 'm2');
-    assert.equal(snap.entries[199].model, 'm201');
+test('usage-log: sqlite records, filters exact baseUrl and paginates', { skip: !sqliteModule }, async (t) => {
+    const store = await createUsageLogStore({ file: tmpFile(t, 'usage-logs.db'), now, sqliteModule });
+    t.after(() => store.close());
+    assert.equal(store.mode, 'sqlite');
+    assert.equal(store.maxEntries, USAGE_LOG_MAX_ENTRIES);
+    assert.equal(USAGE_LOG_MAX_ENTRIES, 500000);
+    const baseA = 'https://a.example.com/api';
+    const baseB = 'https://b.example.com/api';
+    store.record({ upstreamId: 'a', baseUrl: baseA, statusCode: 200, model: 'm1',
+        requestHeaders: { Authorization: 'Bearer secret-token' } });
+    store.record({ upstreamId: 'b', baseUrl: baseB, statusCode: 500, model: 'm2' });
+    store.record({ upstreamId: 'a', baseUrl: baseA, statusCode: 201, model: 'm3' });
+    const all = store.query({ page: 1, pageSize: 2 });
+    assert.equal(all.total, 3);
+    assert.deepEqual(all.entries.map((e) => e.model), ['m3', 'm2']);
+    assert.deepEqual(store.query({ page: 2, pageSize: 2 }).entries.map((e) => e.model), ['m1']);
+    const filtered = store.query({ baseUrl: baseA, page: 1, pageSize: 50 });
+    assert.equal(filtered.total, 2);
+    assert.deepEqual(filtered.entries.map((e) => e.model), ['m3', 'm1']);
+    assert.ok(!JSON.stringify(filtered.entries).includes('secret-token'));
+    assert.deepEqual(store.listBaseUrls(), [
+        'https://a.example.com:443/api', 'https://b.example.com:443/api'
+    ]);
 });
 
-test('request-log: record 元数据归一化（非法值 → null/false）', (t) => {
-    const tracker = createRequestLogTracker({ file: tmpFile(t, 'log.json'), now });
-    tracker.record({
-        upstreamId: 'api.anthropic.com',
-        model: 'claude-sonnet-5',
-        statusCode: 200,
-        ttftMs: 123.4,
-        thinkingRewritten: 'yes', // 非 boolean → false
-        failedOver: 1, // 非 boolean → false
-        requestHeaders: { Authorization: 'Bearer tok-secretWXYZ' }
-    });
-    const e = tracker.getSnapshot().entries[0];
-    assert.equal(e.time, '2026-10-16T10:00:00.000Z');
-    assert.equal(e.upstream, 'api.anthropic.com');
-    assert.equal(e.ttftMs, 123.4);
-    assert.equal(e.thinkingRewritten, false);
-    assert.equal(e.failedOver, false);
-    assert.equal(e.requestHeaders.authorization, '***WXYZ');
+test('usage-log: sqlite evicts oldest beyond maxEntries', { skip: !sqliteModule }, async (t) => {
+    const store = await createUsageLogStore({ file: tmpFile(t, 'usage-logs.db'), now, sqliteModule, maxEntries: 3 });
+    t.after(() => store.close());
+    for (let i = 1; i <= 5; i++) store.record({ upstreamId: 'u', model: `m${i}` });
+    assert.equal(store.query({ pageSize: 200 }).total, 3);
+    assert.deepEqual(store.query({ pageSize: 10 }).entries.map((e) => e.model), ['m5', 'm4', 'm3']);
 });
 
-// ---------- 落盘 ----------
+// ---------- JSON 回退 ----------
 
-test('request-log: 防抖落盘 + 落盘文件无敏感原文 + readRequestLog 回读', async (t) => {
-    const file = tmpFile(t, 'recent-requests.json');
-    const tracker = createRequestLogTracker({ file, debounceMs: 20, now });
-    tracker.record({
-        upstreamId: 'api.anthropic.com',
-        statusCode: 200,
-        requestHeaders: {
-            Authorization: 'Bearer sk-ant-SECRETVALUE99',
-            'x-api-key': 'key'
-        }
-    });
-    // 防抖窗口内文件尚不存在。
+test('usage-log: JSON fallback persists with 0600 and evicts oldest', async (t) => {
+    const file = tmpFile(t, 'usage-logs.json');
+    const store = await createUsageLogStore({ file, now, sqliteModule: null, debounceMs: 20, jsonMaxEntries: 2 });
+    t.after(() => store.close());
+    store.record({ upstreamId: 'u', model: 'm1', baseUrl: 'https://a.test' });
+    store.record({ upstreamId: 'u', model: 'm2', baseUrl: 'https://b.test' });
+    store.record({ upstreamId: 'u', model: 'm3', baseUrl: 'https://a.test' });
     assert.equal(fs.existsSync(file), false);
-    // 轮询等待落盘，避免事件循环阻塞时固定 sleep 余量不足的竞态。
-    for (let i = 0; i < 50 && !fs.existsSync(file); i++) {
-        await new Promise((r) => setTimeout(r, 10));
-    }
-
-    const raw = fs.readFileSync(file, 'utf8');
-    // 落盘文件不含任何敏感原文。
-    assert.ok(!raw.includes('SECRETVALUE99'), '落盘文件不得包含原始 token');
-    assert.ok(!raw.includes('sk-ant'), '落盘文件不得包含 token 前缀');
-    assert.ok(raw.includes('***UE99'));
-
-    const log = readRequestLog(file);
-    assert.equal(log.entries.length, 1);
-    assert.equal(log.entries[0].upstream, 'api.anthropic.com');
-    assert.equal(log.entries[0].requestHeaders.authorization, '***UE99');
-    assert.equal(log.entries[0].requestHeaders['x-api-key'], '***');
+    for (let i = 0; i < 50 && !fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    const reopened = await createUsageLogStore({ file, sqliteModule: null, readOnly: true });
+    t.after(() => reopened.close());
+    assert.equal(reopened.query({ pageSize: 10 }).total, 2);
+    assert.deepEqual(reopened.query({ baseUrl: 'https://a.test', pageSize: 10 }).entries.map((e) => e.model), ['m3']);
+    assert.deepEqual(reopened.listBaseUrls(), ['https://a.test:443', 'https://b.test:443']);
 });
 
-test('request-log: flushNow 立即落盘（不等防抖）', (t) => {
-    const file = tmpFile(t, 'flush.json');
-    const tracker = createRequestLogTracker({ file, debounceMs: 60_000, now });
-    tracker.record({ upstreamId: 'u' });
-    tracker.flushNow();
-    assert.equal(fs.existsSync(file), true);
-    assert.equal(readRequestLog(file).entries.length, 1);
+test('usage-log: readOnly store never creates files and ignores records', async (t) => {
+    const file = tmpFile(t, 'usage-logs.json');
+    const store = await createUsageLogStore({ file, sqliteModule: null, readOnly: true });
+    t.after(() => store.close());
+    store.record({ upstreamId: 'u' });
+    store.flushNow();
+    assert.equal(fs.existsSync(file), false);
+    assert.deepEqual(store.query({}), { entries: [], total: 0 });
 });
 
-test('request-log: 落盘文件 mode 0600（tmp+rename 原子替换）', (t) => {
-    const file = tmpFile(t, 'mode.json');
-    const tracker = createRequestLogTracker({ file, now });
-    tracker.record({ upstreamId: 'u' });
-    tracker.flushNow();
-    const mode = fs.statSync(file).mode & 0o777;
-    assert.equal(mode, 0o600);
+test('usage-log: corrupt JSON falls back to empty store', async (t) => {
+    const file = tmpFile(t, 'usage-logs.json');
+    fs.writeFileSync(file, '{not json');
+    const store = await createUsageLogStore({ file, sqliteModule: null, readOnly: true });
+    t.after(() => store.close());
+    assert.deepEqual(store.query({ page: 1, pageSize: 50 }), { entries: [], total: 0 });
 });
 
-test('request-log: 落盘失败静默不抛出（目录不可写）', (t) => {
-    if (process.platform === 'win32') return;
-    if (typeof process.getuid === 'function' && process.getuid() === 0) return; // root 下 chmod 不生效
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-proxy-ro-'));
-    t.after(() => { try { fs.chmodSync(dir, 0o700); } catch {} fs.rmSync(dir, { recursive: true, force: true }); });
-    fs.chmodSync(dir, 0o500);
-    const tracker = createRequestLogTracker({
-        file: path.join(dir, 'runtime', 'log.json'), now
-    });
-    assert.doesNotThrow(() => tracker.record({ upstreamId: 'u' }));
-    assert.doesNotThrow(() => tracker.flushNow());
-    // 静默失败路径可观察：落盘文件确实未生成。
-    assert.equal(fs.existsSync(path.join(dir, 'runtime', 'log.json')), false);
+test('usage-log: sqlite readOnly missing file returns empty store', { skip: !sqliteModule }, async (t) => {
+    const file = tmpFile(t, 'missing-usage-logs.db');
+    const store = await createUsageLogStore({ file, sqliteModule, readOnly: true });
+    t.after(() => store.close());
+    assert.equal(fs.existsSync(file), false);
+    assert.equal(store.mode, 'sqlite');
+    assert.equal(store.maxEntries, USAGE_LOG_MAX_ENTRIES);
+    assert.deepEqual(store.query({}), { entries: [], total: 0 });
+    assert.deepEqual(store.listBaseUrls(), []);
 });
 
-test('readRequestLog: 缺失/损坏/结构非法 → 空快照', (t) => {
-    assert.deepEqual(readRequestLog(tmpFile(t, 'missing.json')), { updatedAt: null, entries: [] });
-    const bad = tmpFile(t, 'bad.json');
-    fs.writeFileSync(bad, '{not json', { mode: 0o600 });
-    assert.deepEqual(readRequestLog(bad), { updatedAt: null, entries: [] });
-    const arr = tmpFile(t, 'arr.json');
-    fs.writeFileSync(arr, '[1,2]', { mode: 0o600 });
-    assert.deepEqual(readRequestLog(arr), { updatedAt: null, entries: [] });
-    const junkEntries = tmpFile(t, 'junk.json');
-    fs.writeFileSync(junkEntries, JSON.stringify({ updatedAt: 'x', entries: [null, 's', { upstream: 'u' }] }), { mode: 0o600 });
-    const log = readRequestLog(junkEntries);
-    assert.equal(log.updatedAt, 'x');
-    assert.equal(log.entries.length, 1);
-    assert.equal(log.entries[0].upstream, 'u');
+test('usage-log: readOnly sqlite falls back to JSON when DB is unreadable', { skip: !sqliteModule }, async (t) => {
+    const file = tmpFile(t, 'usage-logs.db');
+    const jsonFile = file.replace(/\.db$/, '.json');
+    fs.writeFileSync(jsonFile, JSON.stringify({
+        updatedAt: '2026-10-16T10:00:00.000Z',
+        entries: [{
+            time: '2026-10-16T10:00:00.000Z',
+            upstream: 'fallback',
+            baseUrl: 'https://a.test:443/api',
+            model: 'm1',
+            statusCode: 200,
+            ttftMs: 12,
+            thinkingRewritten: false,
+            failedOver: false,
+            requestHeaders: {},
+            responseHeaders: {}
+        }]
+    }));
+    // 损坏的 .db 文件：SQLite 打开失败后应回退读取同名 JSON 文件。
+    fs.writeFileSync(file, 'not a sqlite database');
+    const store = await createUsageLogStore({ file, sqliteModule, readOnly: true });
+    t.after(() => store.close());
+    assert.equal(store.mode, 'json');
+    assert.equal(store.query({ baseUrl: 'https://a.test/api' }).total, 1);
 });
 
-test('defaultRequestLogPath: 默认 ~/.cc-proxy/runtime，envDir 可注入', () => {
+test('defaultUsageLogPath: ~/.cc-proxy/usage-logs.db, envDir overrides', () => {
     const home = os.homedir();
-    assert.equal(defaultRequestLogPath(), path.join(home, '.cc-proxy', 'runtime', 'recent-requests.json'));
-    assert.equal(defaultRequestLogPath('/tmp/env'), path.join('/tmp/env', 'runtime', 'recent-requests.json'));
+    assert.equal(defaultUsageLogPath(), path.join(home, '.cc-proxy', 'usage-logs.db'));
+    assert.equal(defaultUsageLogPath('/tmp/env'), path.join('/tmp/env', 'usage-logs.db'));
 });

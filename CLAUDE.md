@@ -42,7 +42,7 @@ src/proxy.js          HTTP 代理核心：请求/响应改写、SSE 事件级处
   ├─ src/usage-store.js       用量存储抽象层（JSON / SQLite 双模式探测 + 历史导入）
   ├─ src/pricing.js           模型单价解析（config 覆盖内置价表，精确→前缀）
   ├─ src/latency.js           会话级延迟统计（TTFT 采样，退出时汇总）
-  ├─ src/request-log.js       最近请求环形缓冲 200 条 → ~/.cc-proxy/runtime/recent-requests.json
+  ├─ src/request-log.js       使用日志本地持久化（SQLite 最多 50 万条，JSON 回退 200 条）→ ~/.cc-proxy/usage-logs.db|usage-logs.json
   ├─ src/debug-log.js         CC_PROXY_DEBUG=1 请求级日志 → ~/.cc-proxy/logs/
   └─ src/logger.js            静默日志（见下方关键约束）
 bin/settings-web.js   cc-proxy --setting：本地 Web 设置页 + 受保护 API
@@ -50,7 +50,7 @@ bin/settings-web.js   cc-proxy --setting：本地 Web 设置页 + 受保护 API
   ├─ bin/settings-page-targetlist.js     定向目标上游列表工厂（usageScale / effortOverride /
   │                                        forwardSuggestionMode 共用；按列表描述渲染行内
   │                                        比例 / 档位 / 转发策略下拉与备注输入）
-  ├─ bin/settings-page-{usage,health,recent-requests}.js  看板脚本片段（由 settings-page.js 内联）
+  ├─ bin/settings-page-{usage,health,recent-requests}.js  「使用日志」标签页看板脚本片段（由 settings-page.js 内联）
   ├─ bin/settings-cli.js      旧终端设置菜单（CLI 已不调用，仅测试引用）
   └─ bin/settings-session.js  SSE 租约生命周期（页面全关 2s 后退出等）
 src/settings.js       ~/.cc-proxy/config.json 读写（缺失/损坏回退默认值；effortOverride.baseUrls 走
@@ -59,7 +59,7 @@ src/settings.js       ~/.cc-proxy/config.json 读写（缺失/损坏回退默认
                       规范串去重）
 ```
 
-数据流（仅 UA 匹配 `claude-cli`/`claude-code`）：SSE 流中每个 thinking 块边到达边改写为 dim 文本增量（header `💭 Thinking` + 逐行 dim 文本 + 时长行 `💭 Thought for Xs`），块结束时在同一 index **回写为原生 thinking 块**（`content_block_start(thinking)` → 完整 `thinking_delta` + `signature_delta` → 原 `content_block_stop`），CC 据此清空底部流式预览并落地为默认折叠的 `Thought for Xs`。请求侧转发前剥离历史消息中已渲染的思考文本，并丢弃无有效 `signature` 的 thinking 块（防第三方网关回传触发签名校验错误）。非 CC 客户端、非 SSE、非 message JSON、错误响应一律原样透传；其中非 CC UA 也不计入 usage 与会话延迟（仍进上游健康与最近请求）。
+数据流（仅 UA 匹配 `claude-cli`/`claude-code`）：SSE 流中每个 thinking 块边到达边改写为 dim 文本增量（header `💭 Thinking` + 逐行 dim 文本 + 时长行 `💭 Thought for Xs`），块结束时在同一 index **回写为原生 thinking 块**（`content_block_start(thinking)` → 完整 `thinking_delta` + `signature_delta` → 原 `content_block_stop`），CC 据此清空底部流式预览并落地为默认折叠的 `Thought for Xs`。请求侧转发前剥离历史消息中已渲染的思考文本，并丢弃无有效 `signature` 的 thinking 块（防第三方网关回传触发签名校验错误）。非 CC 客户端、非 SSE、非 message JSON、错误响应一律原样透传；其中非 CC UA 也不计入 usage 与会话延迟（仍进上游健康与使用日志）。
 
 多上游选路（`upstream.js` + `upstream-health.js` + `upstream-breaker.js` 协同）：候选 = 主上游 + `config.upstreams`；同上游仅对 502/503/529 重试（1s/2s/4s），429/500 立即切换；健康样本 ≥3 才按「成功率降序、TTFT p50 升序」重排，样本不足保持配置序；全部熔断时忽略熔断按原序尝试（熔断非最终否决）。
 
@@ -82,7 +82,7 @@ src/settings.js       ~/.cc-proxy/config.json 读写（缺失/损坏回退默认
 - **代理内部日志默认静默**（`src/logger.js`）。任何 stdout/stderr 输出都会经 stdio 继承泄漏进 Claude Code 的 Ink UI。调试用 `CC_PROXY_LOG=1`（stderr）与 `CC_PROXY_DEBUG=1`（请求日志落盘）。
 - 设置页安全链：Host 校验 → Origin 校验 → 一次性 bootstrap nonce（30s/256 容量）→ token；仅监听 127.0.0.1。改动认证链时须保持 token 不进 URL/终端输出。
 - 配置写入使用同目录临时文件 + rename 原子替换，新文件 mode 0600、更新保留原 mode。
-- `~/.cc-proxy/` 状态全景：`config.json`、`usage.db|usage.json`（`node:sqlite` 探测优先，失败回退 JSON，首次自动导入历史 usage.json）、`captured-system-prompt.json`、`runtime/`（upstream-health.json、recent-requests.json，mode 0600，**可整目录删除**）、`logs/`（可删）。
+- `~/.cc-proxy/` 状态全景：`config.json`、`usage.db|usage.json`（`node:sqlite` 探测优先，失败回退 JSON，首次自动导入历史 usage.json）、`usage-logs.db|usage-logs.json`（使用日志，SQLite 最多 50 万条 / JSON 回退 200 条，头脱敏、不含 body）、`captured-system-prompt.json`、`runtime/`（upstream-health.json，mode 0600，**可整目录删除**）、`logs/`（可删）。
 
 ## OpenSpec
 
