@@ -37,6 +37,7 @@ const ALLOWED_KEYS = new Set([
     'effortOverride.enabled',
     'effortOverride.level',
     'effortOverride.baseUrls',
+    'effortOverride.omitTopLevelBaseUrls',
     'systemPromptOverride.enabled',
     'systemPromptOverride.prompt',
     'usageScale.enabled',
@@ -410,6 +411,9 @@ function isValidSettingsPatch(body) {
     if (body.key === 'openaiAdapter.baseUrls') return parseOpenaiTargets(body.value) !== null;
     if (body.key === 'usageScale.baseUrls') return isValidScaleTargetArray(body.value);
     if (body.key === 'effortOverride.baseUrls') return isValidEffortTargetArray(body.value);
+    if (body.key === 'effortOverride.omitTopLevelBaseUrls') {
+        return Array.isArray(body.value) && body.value.every(isHttpUrl);
+    }
     if (body.key === 'forwardSuggestionMode.baseUrls') return isValidSuggestionTargetArray(body.value);
     return typeof body.value === 'boolean';
 }
@@ -472,7 +476,7 @@ async function handleSettingsPatch(context, req, res, host) {
         };
         const value = body.key === 'usageScale.baseUrls'
             ? body.value.map((item) => normalizeTargetEntry(item, 'ratio'))
-            : body.key === 'effortOverride.baseUrls'
+            : (body.key === 'effortOverride.baseUrls' || body.key === 'effortOverride.omitTopLevelBaseUrls')
                 ? body.value.map((item) => normalizeTargetEntry(item, 'level'))
                 : body.key === 'forwardSuggestionMode.baseUrls'
                     ? body.value.map((item) => normalizeTargetEntry(item, 'forward'))

@@ -10,7 +10,7 @@ const EXPECTED_DEFAULT_CONFIG = {
     forwardSuggestionMode: { enabled: false, baseUrls: [] },
     thinkingAsText: true,
     openaiAdapter: { enabled: false, baseUrls: [] },
-    effortOverride: { enabled: true, level: 'high', baseUrls: [] },
+    effortOverride: { enabled: true, level: 'high', baseUrls: [], omitTopLevelBaseUrls: [] },
     systemPromptOverride: { enabled: false, prompt: '' },
     usageScale: { enabled: false, ratio: 1.0, baseUrls: [] },
     alerts: { dailyTokens: 0, dailyCost: 0 },
@@ -77,7 +77,7 @@ test('readConfig: old config without thinkingAsText defaults it to true', (t) =>
         forwardSuggestionMode: { enabled: true, baseUrls: [] },
         thinkingAsText: true,
         openaiAdapter: { enabled: false, baseUrls: [] },
-        effortOverride: { enabled: true, level: 'high', baseUrls: [] },
+        effortOverride: EXPECTED_DEFAULT_CONFIG.effortOverride,
         systemPromptOverride: { enabled: false, prompt: '' },
         usageScale: { enabled: false, ratio: 1, baseUrls: [] },
         alerts: { dailyTokens: 0, dailyCost: 0 },
@@ -141,7 +141,7 @@ test('readConfig: old config without effortOverride defaults it to enabled/high'
         thinkingWindow: { enabled: true, lines: 25 },
         forwardSuggestionMode: true
     }));
-    assert.deepEqual(readConfig(dir).effortOverride, { enabled: true, level: 'high', baseUrls: [] });
+    assert.deepEqual(readConfig(dir).effortOverride, EXPECTED_DEFAULT_CONFIG.effortOverride);
 });
 
 test('readConfig: explicit effortOverride values persist', (t) => {
@@ -149,7 +149,25 @@ test('readConfig: explicit effortOverride values persist', (t) => {
     fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
         effortOverride: { enabled: false, level: 'low' }
     }));
-    assert.deepEqual(readConfig(dir).effortOverride, { enabled: false, level: 'low', baseUrls: [] });
+    assert.deepEqual(readConfig(dir).effortOverride, { enabled: false, level: 'low', baseUrls: [], omitTopLevelBaseUrls: [] });
+});
+
+test('effortOverride: omitTopLevelBaseUrls normalizes independently of level rules', (t) => {
+    const dir = tmpDir(t);
+    const url = 'https://a.test/api';
+    const baseUrls = [{ url: 'https://b.test', level: 'low' }];
+    writeConfig({ effortOverride: { omitTopLevelBaseUrls: url } }, dir);
+    assert.deepEqual(readConfig(dir).effortOverride.omitTopLevelBaseUrls, []);
+    writeConfig({ effortOverride: { omitTopLevelBaseUrls: [
+        ` ${url} `, 'https://A.test:443/api/', 'ftp://bad.test', null, { url: 'https://c.test' }
+    ] } }, dir);
+    writeConfig({ effortOverride: { level: 'max', baseUrls } }, dir);
+    assert.deepEqual(readConfig(dir).effortOverride, {
+        enabled: true, level: 'max', baseUrls, omitTopLevelBaseUrls: [url]
+    });
+    writeConfig({ effortOverride: { omitTopLevelBaseUrls: [] } }, dir);
+    assert.deepEqual(readConfig(dir).effortOverride.omitTopLevelBaseUrls, []);
+    assert.deepEqual(readConfig(dir).effortOverride.baseUrls, baseUrls);
 });
 
 test('readConfig: explicit effortOverride.baseUrls persist', (t) => {
@@ -312,7 +330,7 @@ test('readConfig: non-object effortOverride falls back to defaults', (t) => {
     const dir = tmpDir(t);
     for (const effortOverride of [null, 'high', 7, ['low']]) {
         fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ effortOverride }));
-        assert.deepEqual(readConfig(dir).effortOverride, { enabled: true, level: 'high', baseUrls: [] });
+        assert.deepEqual(readConfig(dir).effortOverride, EXPECTED_DEFAULT_CONFIG.effortOverride);
     }
 });
 
@@ -344,7 +362,7 @@ test('writeConfig: effortOverride write keeps other top-level settings', (t) => 
     // 防丢失：写 effortOverride 不得重置已保存的顶层开关。
     assert.equal(out.forwardSuggestionMode.enabled, true);
     assert.equal(out.thinkingAsText, false);
-    assert.deepEqual(out.effortOverride, { enabled: true, level: 'low', baseUrls: [] });
+    assert.deepEqual(out.effortOverride, { ...EXPECTED_DEFAULT_CONFIG.effortOverride, level: 'low' });
 });
 
 test('readConfig: invalid thinkingAsText values fall back to true', (t) => {
@@ -862,7 +880,7 @@ test('writeConfig: cross-field partial writes preserve unrelated settings', (t) 
         forwardSuggestionMode: { enabled: true, baseUrls: [] },
         thinkingAsText: false,
         openaiAdapter: { enabled: false, baseUrls: [] },
-        effortOverride: { enabled: false, level: 'low', baseUrls: ['https://a.com'] },
+        effortOverride: { enabled: false, level: 'low', baseUrls: ['https://a.com'], omitTopLevelBaseUrls: [] },
         systemPromptOverride: { enabled: false, prompt: '' },
         usageScale: { enabled: false, ratio: 1, baseUrls: [] },
         alerts: { dailyTokens: 0, dailyCost: 0 },
@@ -877,7 +895,7 @@ test('writeConfig: cross-field partial writes preserve unrelated settings', (t) 
         forwardSuggestionMode: { enabled: false, baseUrls: [] },
         thinkingAsText: false,
         openaiAdapter: { enabled: false, baseUrls: [] },
-        effortOverride: { enabled: false, level: 'low', baseUrls: ['https://a.com'] },
+        effortOverride: { enabled: false, level: 'low', baseUrls: ['https://a.com'], omitTopLevelBaseUrls: [] },
         systemPromptOverride: { enabled: false, prompt: '' },
         usageScale: { enabled: false, ratio: 1, baseUrls: [] },
         alerts: { dailyTokens: 0, dailyCost: 0 },
@@ -892,7 +910,7 @@ test('writeConfig: cross-field partial writes preserve unrelated settings', (t) 
         forwardSuggestionMode: { enabled: false, baseUrls: [] },
         thinkingAsText: true,
         openaiAdapter: { enabled: false, baseUrls: [] },
-        effortOverride: { enabled: false, level: 'low', baseUrls: ['https://a.com'] },
+        effortOverride: { enabled: false, level: 'low', baseUrls: ['https://a.com'], omitTopLevelBaseUrls: [] },
         systemPromptOverride: { enabled: false, prompt: '' },
         usageScale: { enabled: false, ratio: 1, baseUrls: [] },
         alerts: { dailyTokens: 0, dailyCost: 0 },
@@ -908,7 +926,7 @@ test('writeConfig: cross-field partial writes preserve unrelated settings', (t) 
         thinkingAsText: true,
         openaiAdapter: { enabled: false, baseUrls: [] },
         // 未提交 baseUrls：逐字段合并保留原列表（不被重置为空）。
-        effortOverride: { enabled: true, level: 'medium', baseUrls: ['https://a.com'] },
+        effortOverride: { enabled: true, level: 'medium', baseUrls: ['https://a.com'], omitTopLevelBaseUrls: [] },
         systemPromptOverride: { enabled: false, prompt: '' },
         usageScale: { enabled: false, ratio: 1, baseUrls: [] },
         alerts: { dailyTokens: 0, dailyCost: 0 },

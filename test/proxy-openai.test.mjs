@@ -26,7 +26,7 @@ async function setup(t, protocol, reply, options = {}) {
     const proxy = await listen(t, createProxyServer({
         baseUrlEnv: rule.url,
         openaiAdapter: { enabled: true, baseUrls: [rule] },
-        effortOverride: { enabled: true, level: 'high' },
+        effortOverride: { enabled: true, level: 'high', omitTopLevelBaseUrls: [rule.url] },
         usageScale: { enabled: true, ratio: 0.5 },
         usageTracker: { record: (...args) => records.push(args) },
         ...options
@@ -56,6 +56,7 @@ for (const protocol of ['chat', 'responses']) {
         assert.equal(headers.authorization, 'Bearer fixture');
         assert.equal(headers['x-api-key'], undefined);
         assert.equal(body.effort, undefined);
+        assert.equal(body.output_config, undefined);
         assert.equal(body.model, 'fast');
         assert.equal(body.max_completion_tokens ?? body.max_output_tokens, 90);
         assert.equal(result.model, 'small');

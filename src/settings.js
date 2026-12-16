@@ -19,9 +19,9 @@ export const DEFAULT_CONFIG = Object.freeze({
     openaiAdapter: { enabled: false, baseUrls: [] },
     // Effort 覆写：开启时统一将 CC 请求体中的 effort 档位改写为 level，
     // 无论 CC 本地设置是什么。默认开启且为 high。
-    // baseUrls 为定向列表（默认 [] = 全量覆写）：非空时仅命中完整 base
-    // URL 的上游收到覆写后请求体，未命中上游保留 CC 本地的 effort 档位。
-    effortOverride: { enabled: true, level: 'high', baseUrls: [] },
+    // baseUrls 决定上游档位，未命中时使用全局 level。
+    // omitTopLevelBaseUrls 仅对命中的上游省略顶层 effort，默认不省略。
+    effortOverride: { enabled: true, level: 'high', baseUrls: [], omitTopLevelBaseUrls: [] },
     // 系统提示词覆写：开启且 prompt 非空时统一将 CC 请求体的 system 字段
     // 替换为配置文本。默认关闭；prompt 为空时覆写按 no-op 处理。
     systemPromptOverride: { enabled: false, prompt: '' },
@@ -128,14 +128,17 @@ export function parseOpenaiTargets(items, strict = true) {
     return targets;
 }
 
-// usageScale 的 baseUrls 逐项校验：纯字符串数组，非法项逐项丢弃（与 upstreams
-// 风格一致），不整体回退；非数组（含 undefined）归一为空列表。
+// 纯字符串 URL 列表：丢弃非法项，按规范化地址去重并保留首项。
 function cleanBaseUrls(input) {
     if (!Array.isArray(input)) return [];
+    const seen = new Set();
     const clean = [];
     for (const entry of input) {
         const value = cleanBaseUrl(entry);
-        if (value !== null) clean.push(value);
+        const key = normalizeBaseUrl(value);
+        if (key === null || seen.has(key)) continue;
+        seen.add(key);
+        clean.push(value);
     }
     return clean;
 }
@@ -280,6 +283,7 @@ function normalizeConfig(raw) {
         if (typeof eo.enabled === 'boolean') config.effortOverride.enabled = eo.enabled;
         if (EFFORT_LEVELS.has(eo.level)) config.effortOverride.level = eo.level;
         config.effortOverride.baseUrls = cleanEffortTargets(eo.baseUrls);
+        config.effortOverride.omitTopLevelBaseUrls = cleanBaseUrls(eo.omitTopLevelBaseUrls);
     }
     const spo = raw.systemPromptOverride;
     if (spo && typeof spo === 'object' && !Array.isArray(spo)) {

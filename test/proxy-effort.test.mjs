@@ -4,13 +4,17 @@ import http from 'node:http';
 import { createProxyServer } from '../src/proxy.js';
 
 // Mock upstream：记录收到的请求体，返回最小 SSE 响应。
-function startMockUpstream() {
+function startMockUpstream({ failFirst = false } = {}) {
     const state = { bodies: [] };
     const server = http.createServer((req, res) => {
         const chunks = [];
         req.on('data', (c) => chunks.push(c));
         req.on('end', () => {
             state.bodies.push(Buffer.concat(chunks).toString('utf8'));
+            if (failFirst && state.bodies.length === 1) {
+                res.writeHead(500, { 'content-type': 'application/json' });
+                return res.end('{"type":"error"}');
+            }
             res.writeHead(200, { 'content-type': 'text/event-stream' });
             res.write(`event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`);
             res.end();
@@ -81,10 +85,65 @@ test('effort override enabled: rewrites both output_config.effort and top-level 
     }
 });
 
+test('effort: matching base omits client and proxy top-level effort without a level rule', async (t) => {
+    const { state, started } = startMockUpstream();
+    const upstream = await started;
+    t.after(() => { upstream.close(); upstream.closeAllConnections?.(); });
+    const base = `http://127.0.0.1:${upstream.address().port}/inference/go/anthropic`;
+    const proxy = await startProxy(upstream, {
+        baseUrlEnv: base,
+        effortOverride: { enabled: true, level: 'high', omitTopLevelBaseUrls: [base + '/'] }
+    });
+    t.after(() => { proxy.close(); proxy.closeAllConnections?.(); });
+
+    for (const raw of [bodyWithEffort(), bodyWithEffort({ effort: undefined, output_config: undefined })]) {
+        const res = await post(proxy.address().port, raw);
+        await res.text();
+        assert.equal(res.status, 200);
+        const original = JSON.parse(raw);
+        assert.deepEqual(JSON.parse(state.bodies.at(-1)), {
+            messages: original.messages,
+            output_config: { ...original.output_config, effort: 'high' }
+        });
+    }
+});
+
+for (const omitPrimary of [true, false]) {
+    test(`effort: same-level failover isolates top-level effort (omitPrimary=${omitPrimary})`, async (t) => {
+        const { state, started } = startMockUpstream({ failFirst: true });
+        const upstream = await started;
+        t.after(() => { upstream.close(); upstream.closeAllConnections?.(); });
+        const origin = `http://127.0.0.1:${upstream.address().port}`;
+        const hit = `${origin}/gateway/sub`;
+        const miss = `${origin}/gateway-other`;
+        const proxy = await startProxy(upstream, {
+            baseUrlEnv: omitPrimary ? hit : miss,
+            failoverUpstreams: [{ name: 'backup', baseUrl: omitPrimary ? miss : hit }],
+            effortOverride: {
+                enabled: true, level: 'high',
+                baseUrls: [{ url: origin, level: 'max' }],
+                omitTopLevelBaseUrls: [`${origin}/gateway/`]
+            }
+        });
+        t.after(() => { proxy.close(); proxy.closeAllConnections?.(); });
+
+        const res = await post(proxy.address().port, bodyWithEffort());
+        await res.text();
+        assert.equal(res.status, 200);
+        const bodies = state.bodies.map((body) => JSON.parse(body));
+        assert.deepEqual(bodies.map((body) => body.output_config.effort), ['max', 'max']);
+        assert.deepEqual(bodies.map((body) => body.effort),
+            omitPrimary ? [undefined, 'max'] : ['max', undefined]);
+    });
+}
+
 test('effort override disabled: body forwarded byte-identical', async () => {
     const { state, started } = startMockUpstream();
     const upstream = await started;
-    const proxy = await startProxy(upstream, { effortOverride: { enabled: false, level: 'high' } });
+    const base = `http://127.0.0.1:${upstream.address().port}`;
+    const proxy = await startProxy(upstream, {
+        effortOverride: { enabled: false, level: 'high', omitTopLevelBaseUrls: [base] }
+    });
     const raw = bodyWithEffort();
 
     try {
@@ -122,7 +181,10 @@ test('effort override honors configured level (medium)', async () => {
 test('non-CC user agent: effort override skipped, verbatim body', async () => {
     const { state, started } = startMockUpstream();
     const upstream = await started;
-    const proxy = await startProxy(upstream, { effortOverride: { enabled: true, level: 'high' } });
+    const base = `http://127.0.0.1:${upstream.address().port}`;
+    const proxy = await startProxy(upstream, {
+        effortOverride: { enabled: true, level: 'high', omitTopLevelBaseUrls: [base] }
+    });
     const raw = bodyWithEffort();
 
     try {
@@ -191,7 +253,7 @@ test('effort baseUrls targeting: empty list overrides every upstream (default be
     const { state, started } = startMockUpstream();
     const upstream = await started;
     const proxy = await startProxy(upstream, {
-        effortOverride: { enabled: true, level: 'medium', baseUrls: [] }
+        effortOverride: { enabled: true, level: 'medium', baseUrls: [], omitTopLevelBaseUrls: [] }
     });
 
     try {

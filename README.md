@@ -210,7 +210,7 @@ cc-proxy --setting
 |---|---|---|
 | `forwardSuggestionMode` | `{ enabled: false, baseUrls: [] }` | ✅ |
 | `thinkingAsText` | `true` | ✅ |
-| `effortOverride` | `{ enabled: true, level: 'high', baseUrls: [] }` | ✅ |
+| `effortOverride` | `{ enabled: true, level: 'high', baseUrls: [], omitTopLevelBaseUrls: [] }` | ✅ |
 | `systemPromptOverride` | `{ enabled: false, prompt: '' }` | ✅ |
 | `usageScale` | `{ enabled: false, ratio: 1.0, baseUrls: [] }` | ✅ |
 | `openaiAdapter` | `{ enabled: false, baseUrls: [] }` | ✅ |
@@ -241,12 +241,15 @@ cc-proxy --setting
     "baseUrls": [
       "https://a.example.com",
       { "url": "https://gateway.example.com/api", "level": "max", "label": "主力网关" }
-    ]
+    ],
+    "omitTopLevelBaseUrls": ["https://opencode.ai/inference/go/anthropic"]
   }
 }
 ```
 
-Claude Code 会按本地设置发送 effort 档位（`output_config.effort`，并兜底 top-level `effort`）。开启覆写后，代理在转发前把这些字段统一改写为配置档位，无论 CC 本地设置是什么。要点：
+开启覆写后，代理默认将 `output_config.effort` 和顶层 `effort` 都写为配置档位。
+
+使用拒绝顶层 `effort` 的网关时，在 `cc-proxy --setting` →「Effort 覆写」→「省略顶层 effort 的上游 Base URL」中添加地址，保存后重新启动会话。该列表（`omitTopLevelBaseUrls`）按与 `baseUrls` 相同的规则独立匹配，无需重复填写档位列表。命中时连客户端自带的顶层 `effort` 也会移除，保留 `output_config.effort`。留空或未命中时仍写入两处；关闭覆写或使用 OpenAI 协议适配时不处理。
 
 - **默认开启且为 high**：出厂即为 `enabled: true` / `level: high`，即未配置也统一以 high 转发；关闭后按字节透传，恢复 CC 本地档位。
 - **档位可选**：`low` / `medium` / `high` / `xhigh` / `max` / `ultracode`；非法值回退 `high`。

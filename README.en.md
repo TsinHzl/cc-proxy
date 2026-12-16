@@ -260,7 +260,7 @@ map to page sections as follows:
 |---|---|---|
 | `forwardSuggestionMode` | `{ enabled: false, baseUrls: [] }` | ✅ |
 | `thinkingAsText` | `true` | ✅ |
-| `effortOverride` | `{ enabled: true, level: 'high', baseUrls: [] }` | ✅ |
+| `effortOverride` | `{ enabled: true, level: 'high', baseUrls: [], omitTopLevelBaseUrls: [] }` | ✅ |
 | `systemPromptOverride` | `{ enabled: false, prompt: '' }` | ✅ |
 | `usageScale` | `{ enabled: false, ratio: 1.0, baseUrls: [] }` | ✅ |
 | `openaiAdapter` | `{ enabled: false, baseUrls: [] }` | ✅ |
@@ -316,14 +316,21 @@ previous behavior). Key points:
     "baseUrls": [
       "https://a.example.com",
       { "url": "https://gateway.example.com/api", "level": "max", "label": "main gateway" }
-    ]
+    ],
+    "omitTopLevelBaseUrls": ["https://opencode.ai/inference/go/anthropic"]
   }
 }
 ```
 
-Claude Code sends its effort level in local settings (`output_config.effort`, with a
-top-level `effort` fallback). With the override on, the proxy rewrites those fields to
-the configured level before forwarding, regardless of CC's local setting. Key points:
+With the override on, the proxy writes the configured level to both `output_config.effort`
+and top-level `effort` by default.
+
+If a gateway rejects top-level `effort`, add its base URL under `cc-proxy --setting` →
+`Effort 覆写` → `省略顶层 effort 的上游 Base URL` and start a new session. This list
+(`omitTopLevelBaseUrls`) uses the same matching rules as `baseUrls` but works independently.
+A match removes even a client-supplied top-level `effort` and keeps `output_config.effort`.
+An empty list or a miss keeps both fields. This setting has no effect when the override
+is off or when the proxy adapts a request to an OpenAI protocol.
 
 - **On by default at `high`**: factory default is `enabled: true` / `level: high`, so
   even unconfigured everything forwards as `high`; turning it off passes bytes through

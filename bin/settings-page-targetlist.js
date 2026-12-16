@@ -6,7 +6,7 @@
 // targetListSnapshot）。
 // 约束：脚本部分为模板字符串字面量，内部禁止使用反引号模板串（用字符串拼接）。
 
-// 三个列表的描述：key 决定元素 id 前缀，group 决定提交的配置命名空间。
+// key 决定元素 id 前缀，group 和 field 决定配置字段（默认 baseUrls）。
 export const SCALE_TARGET_LIST = {
     key: 'scale',
     group: 'usageScale',
@@ -33,6 +33,15 @@ export const EFFORT_TARGET_LIST = {
     label: true
 };
 
+export const EFFORT_OMIT_TARGET_LIST = {
+    key: 'effortOmit',
+    group: 'effortOverride',
+    field: 'omitTopLevelBaseUrls',
+    title: '省略顶层 effort 的上游 Base URL（留空 = 不省略）',
+    hint: '仅在 Effort 覆写开启时生效。代理会移除发往这些上游的顶层 effort，保留 output_config.effort。'
+        + '无需在上方档位列表重复添加。修改后下次启动会话生效。'
+};
+
 export const SUGGESTION_TARGET_LIST = {
     key: 'suggestion',
     group: 'forwardSuggestionMode',
@@ -46,7 +55,9 @@ export const SUGGESTION_TARGET_LIST = {
     label: true
 };
 
-export const TARGET_LISTS = [SCALE_TARGET_LIST, EFFORT_TARGET_LIST, SUGGESTION_TARGET_LIST];
+export const TARGET_LISTS = [
+    SCALE_TARGET_LIST, EFFORT_TARGET_LIST, EFFORT_OMIT_TARGET_LIST, SUGGESTION_TARGET_LIST
+];
 
 const TARGET_LIST_STYLES = `
 .targets { display: block; padding: 0 16px 14px; }
@@ -104,13 +115,14 @@ export function buildTargetListScript(lists) {
     const spec = JSON.stringify(lists.map((item) => ({
         key: item.key,
         group: item.group,
+        field: item.field ?? 'baseUrls',
         levels: item.levels ?? null,
         ratio: item.ratio ?? false,
         forward: item.forward ?? false,
         label: item.label ?? false
     })));
     return `
-    // 定向目标上游列表：动态行增删 + blur 时全量提交 <group>.baseUrls。
+    // 定向目标上游列表：动态行增删 + blur 时全量提交 <group>.<field>。
     // rows 以内部数组跟踪（不依赖 DOM 查询），行元素为 [input, 可选的
     // 比例 / 档位控件, 可选备注输入, remove]。
     var TARGET_LISTS = ` + spec + `;
@@ -118,7 +130,7 @@ export function buildTargetListScript(lists) {
         var rows = [];
         var listEl = document.getElementById(spec.key + 'TargetList');
         var addEl = document.getElementById(spec.key + 'TargetAdd');
-        var apiKey = spec.group + '.baseUrls';
+        var apiKey = spec.group + '.' + spec.field;
         // 备注长度上限：与 src/settings.js 的 MAX_TARGET_LABEL_LENGTH 对齐。
         var MAX_LABEL_LENGTH = 80;
 
@@ -136,7 +148,7 @@ export function buildTargetListScript(lists) {
 
         // 产出混合形态：比例 / 档位 / 转发策略 / 备注均为空 → 纯字符串（继承全局、
         // 无备注）；否则对象 { url, ratio?, level?, forward?, label? }。比例 /
-        // 档位 / 转发策略由列表描述决定（各列表只声明自己那一种），备注为三列表共用。
+        // 档位 / 转发策略及备注由列表描述决定。
         function currentValues() {
             const values = [];
             for (const entry of rows) {
@@ -310,16 +322,16 @@ export function buildTargetListScript(lists) {
             // 此时 blur 不应再发起请求（否则失败提示会覆盖「连接已断开」）。
             if (saving || !leaseActive) return;
             const values = currentValues();
+            const snapshot = authoritativeSnapshot?.[spec.group]?.[spec.field] ?? [];
             // 条目可能为对象形态，取 URL 侧校验；比例越界（仅 scale 列表，
             // 0 / 负 / 非数 / >10）本地拦截不提交。effort 列表无比例，仅查 URL。
             if (!values.every(isValidEntry)) {
                 show(spec.ratio
                     ? '目标上游须为 http(s) URL，比例须为 0–10 之间的有限数值'
                     : '目标上游须为 http(s) URL', true);
-                render(authoritativeSnapshot?.[spec.group]?.baseUrls ?? []);
+                render(snapshot);
                 return;
             }
-            const snapshot = authoritativeSnapshot?.[spec.group]?.baseUrls ?? [];
             // 数组含对象后逐项 === 比较失效，改序列化比较（同序同值即无变化）。
             if (JSON.stringify(values) === JSON.stringify(snapshot)) return;
             saving = true;
@@ -349,7 +361,7 @@ export function buildTargetListScript(lists) {
             });
         }
 
-        return { group: spec.group, syncControls, render };
+        return { group: spec.group, field: spec.field, syncControls, render };
     });
 
     // 控件禁用态同步（setDisabled 内调用，覆盖租约断开与保存中两条路径）。
@@ -360,17 +372,17 @@ export function buildTargetListScript(lists) {
     // 按服务端返回数据以权威快照重建全部列表（加载 / 保存成功 / 非法回滚共用）。
     function renderTargetLists(data) {
         for (const item of targetListEntries) {
-            item.render(data?.[item.group]?.baseUrls ?? []);
+            item.render(data?.[item.group]?.[item.field] ?? []);
         }
     }
 
-    // 权威快照的 baseUrls 部分：group → 数组副本（条目可能为对象，逐项浅拷贝，
-// 防后续原地改写入快照）。
+    // 同一配置组可含多个列表，按 group → field 分别保存数组副本。
     function targetListSnapshot(data) {
         const snapshot = {};
-        for (const item of targetListEntries) {
-            const baseUrls = data?.[item.group]?.baseUrls;
-            snapshot[item.group] = Array.isArray(baseUrls)
+        for (const { group, field } of targetListEntries) {
+            const baseUrls = data?.[group]?.[field];
+            snapshot[group] ??= {};
+            snapshot[group][field] = Array.isArray(baseUrls)
                 ? baseUrls.map((entry) => (entry && typeof entry === 'object' ? { ...entry } : entry))
                 : [];
         }

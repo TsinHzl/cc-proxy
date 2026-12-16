@@ -32,11 +32,13 @@ test('page: renders dark settings page with exactly six switches', () => {
     assert.match(html, /id="systemPromptOverridePrompt"/);
     assert.match(html, /id="usageScaleEnabled"/);
     assert.match(html, /id="usageScaleRatio"/);
-    // 定向目标上游列表：三个特性各一套（key 前缀区分）。
+    // 定向目标上游列表：Effort 的档位和字段省略使用独立列表。
     assert.match(html, /id="scaleTargetList"/);
     assert.match(html, /id="scaleTargetAdd"/);
     assert.match(html, /id="effortTargetList"/);
     assert.match(html, /id="effortTargetAdd"/);
+    assert.match(html, /id="effortOmitTargetList"/);
+    assert.match(html, /id="effortOmitTargetAdd"/);
     assert.match(html, /id="suggestionTargetList"/);
     assert.match(html, /id="suggestionTargetAdd"/);
     assert.match(html, /留空 = 对所有上游缩放/);
@@ -371,6 +373,8 @@ function createPageHarness(fetchHandler) {
                 html.match(/<button[^>]+id="effortTargetAdd"[^>]*>/i)?.[0] ?? ''
             )
         }),
+        effortOmitTargetList: createListElement(),
+        effortOmitTargetAdd: createPageElement({ disabled: true }),
         suggestionTargetList: createListElement(),
         suggestionTargetAdd: createPageElement({
             disabled: /\bdisabled\b/i.test(
@@ -1210,6 +1214,48 @@ test('page script: effort target list renders, adds, removes and submits baseUrl
     await flushPageMicrotasks();
     assert.equal(patched.length, 2);
     assert.deepEqual(patched[1].value, ['http://b.com:8080', 'https://c.com']);
+});
+
+test('page script: effort omission saves and rolls back independently of level rules', async () => {
+    const patched = [];
+    const page = createPageHarness(({ url, options }) => {
+        if (url === '/api/bootstrap') return pageJsonResponse(200, { data: { token: 'vm-token' } });
+        if (url === '/api/session') return pageSessionResponse();
+        if (url !== '/api/settings') return pageJsonResponse(200, { data: {} });
+        if (options.method === 'PATCH') {
+            patched.push(JSON.parse(options.body));
+            if (patched.length === 2) return pageJsonResponse(500, {});
+        }
+        return pageJsonResponse(200, { data: { effortOverride: {
+            enabled: true, level: 'high',
+            baseUrls: [{ url: 'https://level.test', level: 'max' }],
+            omitTopLevelBaseUrls: patched[0]?.value ?? []
+        } } });
+    });
+    await flushPageMicrotasks();
+    const { effortTargetList, effortOmitTargetList, effortOmitTargetAdd } = page.elements;
+    const key = 'effortOverride.omitTopLevelBaseUrls';
+    const url = 'https://gateway.test/api';
+    assert.equal(effortOmitTargetAdd.disabled, false);
+    await effortOmitTargetAdd.dispatch('click');
+    const input = effortOmitTargetList.children[0].options[0];
+    input.value = url;
+    await input.dispatch('blur');
+    await flushPageMicrotasks();
+    assert.deepEqual(patched, [{ key, value: [url] }]);
+    const saved = effortOmitTargetList.children[0].options[0];
+    assert.equal(saved.value, url);
+    await saved.dispatch('blur');
+    saved.value = 'ftp://bad.test';
+    await saved.dispatch('blur');
+    assert.equal(patched.length, 1);
+    assert.equal(effortOmitTargetList.children[0].options[0].value, url);
+    await effortOmitTargetList.children[0].options[1].dispatch('click');
+    await flushPageMicrotasks();
+    assert.deepEqual(patched[1], { key, value: [] });
+    assert.equal(page.elements.status.textContent, '保存失败');
+    assert.equal(effortOmitTargetList.children[0].options[0].value, url);
+    assert.equal(effortTargetList.children[0].options[1].value, 'max');
 });
 
 test('page script: invalid effort target URL blocks submit and rolls back', async (t) => {
@@ -2135,7 +2181,7 @@ test(
             forwardSuggestionMode: { enabled: false, baseUrls: [] },
             thinkingAsText: true,
             openaiAdapter: { enabled: false, baseUrls: [] },
-            effortOverride: { enabled: true, level: 'high', baseUrls: [] },
+            effortOverride: { enabled: true, level: 'high', baseUrls: [], omitTopLevelBaseUrls: [] },
             systemPromptOverride: { enabled: false, prompt: '' },
             usageScale: { enabled: false, ratio: 1, baseUrls: [] }
         });
@@ -2157,7 +2203,7 @@ test(
             forwardSuggestionMode: { enabled: true, baseUrls: [] },
             thinkingAsText: true,
             openaiAdapter: { enabled: false, baseUrls: [] },
-            effortOverride: { enabled: true, level: 'high', baseUrls: [] },
+            effortOverride: { enabled: true, level: 'high', baseUrls: [], omitTopLevelBaseUrls: [] },
             systemPromptOverride: { enabled: false, prompt: '' },
                 usageScale: { enabled: false, ratio: 1, baseUrls: [] }
         });
@@ -2170,7 +2216,7 @@ test(
                 forwardSuggestionMode: { enabled: true, baseUrls: [] },
                 thinkingAsText: true,
                 openaiAdapter: { enabled: false, baseUrls: [] },
-                effortOverride: { enabled: true, level: 'high', baseUrls: [] },
+                effortOverride: { enabled: true, level: 'high', baseUrls: [], omitTopLevelBaseUrls: [] },
                 systemPromptOverride: { enabled: false, prompt: '' },
                     usageScale: { enabled: false, ratio: 1, baseUrls: [] },
                 alerts: { dailyTokens: 0, dailyCost: 0 },
@@ -2749,6 +2795,29 @@ test('API: PATCH usageScale.baseUrls invalid array rejected with 400', async (t)
         assert.equal(response.status, 400, body);
     }
     assert.equal(writes, 0);
+});
+
+test('API: PATCH effortOverride.omitTopLevelBaseUrls accepts only HTTP(S) strings', async (t) => {
+    const writes = [];
+    const api = await startApi({
+        write: (partial) => { writes.push(partial); return partial; }
+    });
+    t.after(api.close);
+    const patch = (value) => fetch(`${api.origin}/api/settings`, {
+        method: 'PATCH',
+        headers: authHeaders(api, { Origin: api.origin, 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ key: 'effortOverride.omitTopLevelBaseUrls', value })
+    });
+    const url = 'https://gateway.test/api';
+    assert.equal((await patch([` ${url} `])).status, 200);
+    for (const value of [url, [url, 'ftp://bad.test'], [{ url }], [42], ['']]) {
+        assert.equal((await patch(value)).status, 400);
+    }
+    assert.equal((await patch([])).status, 200);
+    assert.deepEqual(writes, [
+        { effortOverride: { omitTopLevelBaseUrls: [url] } },
+        { effortOverride: { omitTopLevelBaseUrls: [] } }
+    ]);
 });
 
 test('API: PATCH effortOverride.baseUrls writes trimmed array, invalid rejected', async (t) => {

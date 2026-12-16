@@ -344,6 +344,10 @@ export function createProxyServer({
             value: typeof entry === 'string' ? null : entry.level ?? null
         })))
         : null;
+    const omitTopLevelTargets = effortOverride?.enabled === true
+        && Array.isArray(effortOverride.omitTopLevelBaseUrls)
+        ? buildBaseUrlTargetEntries(effortOverride.omitTopLevelBaseUrls.map((url) => ({ url, value: true })))
+        : null;
     // Suggestion Mode 转发策略：兼容旧式布尔入参（true → 全量放行）。与
     // effortOverride / usageScale 不同，定向列表不是全局开关的从属——全局拦截时
     // 列表仍可对特定上游强制转发，故无论 enabled 真假都要构造条目。
@@ -598,17 +602,18 @@ export function createProxyServer({
             // 未启用 / 非 JSON（parsedBody 为 null）时不附加字段（零开销），
             // 转发层回退入参 body，与既有路径逐字节一致。
             if (parsedBody !== null) {
-                // 档位 → 请求体缓存（惰性记忆化：同档位只序列化一次）。
+                // 同档位的主备上游可能要求不同的字段形态，每种组合只序列化一次。
                 const levelBodies = new Map();
-                const bodyForLevel = (level) => {
-                    const cached = levelBodies.get(level);
+                const bodyForLevel = (level, omitTopLevel) => {
+                    const key = `${level}:${omitTopLevel}`;
+                    const cached = levelBodies.get(key);
                     if (cached) return cached;
-                    // 赋值 → 序列化 → 入缓存必须连续完成：多档位共用同一
-                    // parsedBody 对象，交错会串档。
-                    parsedBody.output_config = { ...parsedBody.output_config, effort: level };
-                    parsedBody.effort = level;
-                    const built = Buffer.from(JSON.stringify(parsedBody), 'utf8');
-                    levelBodies.set(level, built);
+                    const built = Buffer.from(JSON.stringify({
+                        ...parsedBody,
+                        output_config: { ...parsedBody.output_config, effort: level },
+                        effort: omitTopLevel ? undefined : level
+                    }), 'utf8');
+                    levelBodies.set(key, built);
                     return built;
                 };
                 const globalLevel = effortOverride.level;
@@ -621,7 +626,9 @@ export function createProxyServer({
                     const resolved = effortTargets === null
                         ? globalLevel
                         : resolveBaseUrlTargetValue(entry.base, effortTargets);
-                    return { ...entry, body: bodyForLevel(resolved ?? globalLevel) };
+                    const omitTopLevel = omitTopLevelTargets !== null
+                        && resolveBaseUrlTargetValue(entry.base, omitTopLevelTargets) === true;
+                    return { ...entry, body: bodyForLevel(resolved ?? globalLevel, omitTopLevel) };
                 });
             }
 

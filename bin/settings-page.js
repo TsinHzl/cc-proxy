@@ -6,6 +6,7 @@ import { USAGE_BOARD_SCRIPT } from './settings-page-usage.js';
 import { HEALTH_BOARD_SCRIPT } from './settings-page-health.js';
 import { RECENT_REQUESTS_SCRIPT } from './settings-page-recent-requests.js';
 import {
+    EFFORT_OMIT_TARGET_LIST,
     EFFORT_TARGET_LIST,
     SCALE_TARGET_LIST,
     SUGGESTION_TARGET_LIST,
@@ -189,6 +190,7 @@ const PAGE_BODY = `
             </div>
         </div>
 ` + buildTargetListHtml(EFFORT_TARGET_LIST) + `
+` + buildTargetListHtml(EFFORT_OMIT_TARGET_LIST) + `
         <div class="setting">
             <div class="copy">
                 <h2>系统提示词覆写</h2>
@@ -496,14 +498,14 @@ const PAGE_SCRIPT = `
                 enabled: typeof data.forwardSuggestionMode === 'object'
                     ? data.forwardSuggestionMode?.enabled
                     : data.forwardSuggestionMode,
-                baseUrls: targetListBases.forwardSuggestionMode
+                ...targetListBases.forwardSuggestionMode
             },
             thinkingAsText: data.thinkingAsText,
             openaiAdapter: data.openaiAdapter ?? { enabled: false, baseUrls: [] },
             effortOverride: {
                 enabled: data.effortOverride?.enabled,
                 level: data.effortOverride?.level,
-                baseUrls: targetListBases.effortOverride
+                ...targetListBases.effortOverride
             },
             systemPromptOverride: {
                 enabled: data.systemPromptOverride?.enabled,
@@ -512,7 +514,7 @@ const PAGE_SCRIPT = `
             usageScale: {
                 enabled: data.usageScale?.enabled,
                 ratio: data.usageScale?.ratio,
-                baseUrls: targetListBases.usageScale
+                ...targetListBases.usageScale
             }
         };
         applySettings(authoritativeSnapshot);
