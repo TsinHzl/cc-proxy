@@ -6,6 +6,9 @@ export const USAGE_LOGS_SCRIPT = `
     let usageLogsBaseUrl = '';
     let usageLogsPage = 1;
     let usageLogsPageSize = 50;
+    let usageLogsRequestId = 0;
+    let usageLogsTotal = 0;
+    let usageLogsControls = null;
 
     function formatRequestTime(iso) {
         // 快照 time 为 ISO 字符串：只显示 月-日 时:分:秒，解析失败原样返回。
@@ -88,25 +91,13 @@ export const USAGE_LOGS_SCRIPT = `
         board.appendChild(table);
     }
 
-    function renderUsageLogsFilters(data) {
-        const filterRow = document.getElementById('usageLogsFilters');
-        if (!filterRow) return;
-        filterRow.textContent = '';
+    // 控件只创建一次并绑定事件，后续加载只更新 option / disabled / 文案：
+    // 避免每次重建移除焦点元素，键盘用户筛选或翻页后焦点不再丢回 body。
+    function ensureUsageLogsControls(filterRow) {
+        if (usageLogsControls) return usageLogsControls;
         const select = document.createElement('select');
         select.id = 'usageLogsBaseUrl';
         select.setAttribute('aria-label', '按 Base URL 筛选');
-        const all = document.createElement('option');
-        all.value = '';
-        all.textContent = '全部 Base URL';
-        select.appendChild(all);
-        const options = Array.isArray(data?.baseUrls) ? data.baseUrls : [];
-        for (const value of options) {
-            const option = document.createElement('option');
-            option.value = value;
-            option.textContent = value;
-            select.appendChild(option);
-        }
-        select.value = usageLogsBaseUrl;
         select.addEventListener('change', () => {
             usageLogsBaseUrl = select.value;
             usageLogsPage = 1;
@@ -115,41 +106,64 @@ export const USAGE_LOGS_SCRIPT = `
         filterRow.appendChild(select);
         const summary = document.createElement('span');
         summary.className = 'usage-summary';
-        const total = Number.isInteger(data?.total) ? data.total : 0;
-        summary.textContent = '共 ' + total + ' 条 · 第 ' + usageLogsPage + ' 页';
         filterRow.appendChild(summary);
         const prev = document.createElement('button');
         prev.type = 'button';
         prev.className = 'usage-export-btn';
         prev.textContent = '上一页';
-        prev.disabled = usageLogsPage <= 1;
         prev.addEventListener('click', () => {
             if (usageLogsPage <= 1) return;
-            usageLogsPage -= 1;
-            loadUsageLogs();
+            loadUsageLogs(usageLogsPage - 1);
         });
         filterRow.appendChild(prev);
         const next = document.createElement('button');
         next.type = 'button';
         next.className = 'usage-export-btn';
         next.textContent = '下一页';
-        next.disabled = usageLogsPage * usageLogsPageSize >= total;
         next.addEventListener('click', () => {
-            if (usageLogsPage * usageLogsPageSize >= total) return;
-            usageLogsPage += 1;
-            loadUsageLogs();
+            if (usageLogsPage * usageLogsPageSize >= usageLogsTotal) return;
+            loadUsageLogs(usageLogsPage + 1);
         });
         filterRow.appendChild(next);
         const badge = document.createElement('span');
         badge.className = 'usage-storage';
-        badge.textContent = '存储模式：' + (data?.storage === 'sqlite' ? 'SQLite' : 'JSON')
-            + (Number.isInteger(data?.maxEntries) ? ' · 上限 ' + data.maxEntries + ' 条' : '');
         filterRow.appendChild(badge);
+        usageLogsControls = { select, summary, prev, next, badge };
+        return usageLogsControls;
     }
 
-    async function loadUsageLogs() {
+    function renderUsageLogsFilters(data) {
+        const filterRow = document.getElementById('usageLogsFilters');
+        if (!filterRow) return;
+        const { select, summary, prev, next, badge } = ensureUsageLogsControls(filterRow);
+        const options = Array.isArray(data?.baseUrls) ? data.baseUrls : [];
+        // 已选 Base URL 被上限淘汰后不再存在于候选列表：回落为全部，避免下拉显示
+        // 「全部 Base URL」却仍带着旧筛选、页面无数据且无法解除。
+        if (usageLogsBaseUrl && !options.includes(usageLogsBaseUrl)) usageLogsBaseUrl = '';
+        select.textContent = '';
+        const all = document.createElement('option');
+        all.value = '';
+        all.textContent = '全部 Base URL';
+        select.appendChild(all);
+        for (const value of options) {
+            const option = document.createElement('option');
+            option.value = value;
+            option.textContent = value;
+            select.appendChild(option);
+        }
+        select.value = usageLogsBaseUrl;
+        usageLogsTotal = Number.isInteger(data?.total) ? data.total : 0;
+        summary.textContent = '共 ' + usageLogsTotal + ' 条 · 第 ' + usageLogsPage + ' 页';
+        prev.disabled = usageLogsPage <= 1;
+        next.disabled = usageLogsPage * usageLogsPageSize >= usageLogsTotal;
+        badge.textContent = '存储模式：' + (data?.storage === 'sqlite' ? 'SQLite' : 'JSON')
+            + (Number.isInteger(data?.maxEntries) ? ' · 上限 ' + data.maxEntries + ' 条' : '');
+    }
+
+    async function loadUsageLogs(targetPage = usageLogsPage) {
+        const requestId = ++usageLogsRequestId;
         try {
-            let query = 'page=' + encodeURIComponent(String(usageLogsPage))
+            let query = 'page=' + encodeURIComponent(String(targetPage))
                 + '&pageSize=' + encodeURIComponent(String(usageLogsPageSize));
             if (usageLogsBaseUrl) {
                 query = 'baseUrl=' + encodeURIComponent(usageLogsBaseUrl) + '&' + query;
@@ -157,10 +171,14 @@ export const USAGE_LOGS_SCRIPT = `
             const response = await fetch('/api/usage-logs?' + query, { headers });
             if (!response.ok) throw new Error('usage-logs http ' + response.status);
             const { data } = await response.json();
+            // 过期响应（用户已发起更新的查询）直接丢弃，避免旧数据覆盖新状态。
+            if (requestId !== usageLogsRequestId) return;
+            usageLogsPage = Number.isInteger(data?.page) ? data.page : targetPage;
             usageLogsPageSize = Number.isInteger(data?.pageSize) ? data.pageSize : usageLogsPageSize;
             renderUsageLogsFilters(data);
             renderRecentRequests(data);
         } catch {
+            if (requestId !== usageLogsRequestId) return;
             const board = document.getElementById('recentRequestsBoard');
             board.textContent = '';
             const empty = document.createElement('p');

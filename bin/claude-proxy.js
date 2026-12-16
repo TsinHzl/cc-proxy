@@ -94,7 +94,14 @@ export async function main({
     const upstreamBreaker = createUpstreamBreaker();
     const upstreamHealth = createUpstreamHealthTracker({ breaker: upstreamBreaker });
     // 使用日志：SQLite 优先、JSON 回退，本地持久化最多 50 万条。
-    const requestLog = await createRequestLog();
+    // 启动期存储初始化失败不得阻断代理或 spawn claude：退化为空操作存储。
+    let requestLog;
+    try {
+        requestLog = await createRequestLog();
+    } catch (err) {
+        warn('usage log store unavailable: ' + (err?.message ?? err));
+        requestLog = { record() {}, flushNow() {}, close() {} };
+    }
     const settings = readSettings();
     const { forwardSuggestionMode, thinkingAsText, effortOverride, systemPromptOverride, usageScale } = settings;
     // 当日用量告警：仅当 config 配置了 alerts.dailyTokens（> 0）且当日累计

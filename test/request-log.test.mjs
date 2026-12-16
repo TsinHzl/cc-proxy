@@ -86,11 +86,13 @@ test('redactHeaders: null/非对象/空对象 → 空对象', () => {
 // ---------- SQLite 存储 ----------
 
 test('usage-log: sqlite records, filters exact baseUrl and paginates', { skip: !sqliteModule }, async (t) => {
-    const store = await createUsageLogStore({ file: tmpFile(t, 'usage-logs.db'), now, sqliteModule });
+    const file = tmpFile(t, 'usage-logs.db');
+    const store = await createUsageLogStore({ file, now, sqliteModule });
     t.after(() => store.close());
     assert.equal(store.mode, 'sqlite');
     assert.equal(store.maxEntries, USAGE_LOG_MAX_ENTRIES);
     assert.equal(USAGE_LOG_MAX_ENTRIES, 500000);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
     const baseA = 'https://a.example.com/api';
     const baseB = 'https://b.example.com/api';
     store.record({ upstreamId: 'a', baseUrl: baseA, statusCode: 200, model: 'm1',
@@ -190,6 +192,16 @@ test('usage-log: readOnly sqlite falls back to JSON when DB is unreadable', { sk
     t.after(() => store.close());
     assert.equal(store.mode, 'json');
     assert.equal(store.query({ baseUrl: 'https://a.test/api' }).total, 1);
+});
+
+test('usage-log: JSON close flushes pending debounced snapshot', async (t) => {
+    const file = tmpFile(t, 'usage-logs.json');
+    const store = await createUsageLogStore({ file, now, sqliteModule: null, debounceMs: 10000 });
+    store.record({ upstreamId: 'u', model: 'm1', baseUrl: 'https://a.test' });
+    store.close();
+    const reopened = await createUsageLogStore({ file, sqliteModule: null, readOnly: true });
+    t.after(() => reopened.close());
+    assert.equal(reopened.query({ pageSize: 10 }).total, 1);
 });
 
 test('defaultUsageLogPath: ~/.cc-proxy/usage-logs.db, envDir overrides', () => {

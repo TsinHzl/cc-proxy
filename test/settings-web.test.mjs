@@ -170,7 +170,7 @@ test('API: GET /api/usage-logs returns empty fallback, filter, pagination, 400/4
     assert.equal(pagedBody.data.entries.length, 1);
 
     // 非法筛选 / 分页参数：400。
-    for (const query of ['baseUrl=not-a-url', 'page=0', 'pageSize=0', 'pageSize=201']) {
+    for (const query of ['baseUrl=not-a-url', 'page=0', 'page=1e20', 'pageSize=0', 'pageSize=201']) {
         const bad = await fetch(`${api.origin}/api/usage-logs?${query}`, { headers: authHeaders(api) });
         assert.equal(bad.status, 400, query);
     }
@@ -187,6 +187,30 @@ test('API: GET /api/usage-logs returns empty fallback, filter, pagination, 400/4
     // 无 token：401（认证链在 handler 之前统一执行）。
     const unauthorized = await fetch(`${api.origin}/api/usage-logs`);
     assert.equal(unauthorized.status, 401);
+});
+
+test('API: GET /api/usage-logs reads sqlite store while writer is open', async (t) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-proxy-logs-sqlite-'));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const dbFile = path.join(home, 'usage-logs.db');
+    const writer = await createUsageLogStore({ file: dbFile });
+    t.after(() => writer.close());
+    if (writer.mode !== 'sqlite') return; // 当前 Node 无 node:sqlite 时跳过
+    writer.record({ upstreamId: 'a', baseUrl: 'https://a.test', model: 'm1', statusCode: 200 });
+    const api = await startApi({
+        read: () => ({ forwardSuggestionMode: { enabled: false, baseUrls: [] }, thinkingAsText: true }),
+        write: () => assert.fail('write should not run'),
+        usageLogPath: dbFile
+    });
+    t.after(api.close);
+
+    const res = await fetch(`${api.origin}/api/usage-logs`, { headers: authHeaders(api) });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.data.storage, 'sqlite');
+    assert.equal(body.data.total, 1);
+    assert.equal(body.data.entries[0].model, 'm1');
+    assert.deepEqual(body.data.baseUrls, ['https://a.test:443']);
 });
 
 test('page: contains no external resources or extra settings', () => {
@@ -5299,6 +5323,88 @@ test('page script: usage logs Base URL filter and pagination reload', async () =
     await flushPageMicrotasks();
     const nextCall = page.calls.filter((call) => call.url.startsWith('/api/usage-logs')).pop();
     assert.match(nextCall.url, /page=2&pageSize=50/);
+});
+
+test('page script: usage logs drops stale response and keeps confirmed page', async () => {
+    const pending = [];
+    const page = createPageHarness(({ url }) => {
+        if (url === '/api/bootstrap') {
+            return pageJsonResponse(200, { ok: true, data: { token: 'vm-token' } });
+        }
+        if (url === '/api/session') return pageSessionResponse();
+        if (url.startsWith('/api/usage-logs')) {
+            const deferred = createPageDeferred();
+            pending.push(deferred);
+            return deferred.promise;
+        }
+        return pageJsonResponse(200, { ok: true, data: {} });
+    });
+    await flushPageMicrotasks();
+    pending[0].resolve(pageJsonResponse(200, { ok: true, data: {
+        entries: [], total: 120, page: 1, pageSize: 50,
+        baseUrls: ['https://a.test/api', 'https://b.test/api'],
+        storage: 'sqlite', maxEntries: 500000
+    } }));
+    await flushPageMicrotasks();
+    const select = page.elements.usageLogsFilters.options.find((el) => el.id === 'usageLogsBaseUrl');
+    const summary = page.elements.usageLogsFilters.options.find((el) => el.className === 'usage-summary');
+    assert.ok(select);
+    assert.ok(summary);
+    // 先翻到第 2 页（pending[1]），再切筛选（pending[2]）——模拟两个请求并发。
+    const next = page.elements.usageLogsFilters.options.find((el) => el.textContent === '下一页');
+    await next.dispatch('click');
+    await flushPageMicrotasks();
+    assert.match(page.calls.filter((call) => call.url.startsWith('/api/usage-logs')).pop().url, /page=2/);
+    select.value = 'https://a.test/api';
+    await select.dispatch('change');
+    await flushPageMicrotasks();
+    assert.equal(pending.length, 3);
+    // 新请求（pending[2]）先返回 page=1，旧请求（pending[1]）晚到应被丢弃。
+    pending[2].resolve(pageJsonResponse(200, { ok: true, data: {
+        entries: [], total: 30, page: 1, pageSize: 50,
+        baseUrls: ['https://a.test/api'], storage: 'sqlite', maxEntries: 500000
+    } }));
+    await flushPageMicrotasks();
+    pending[1].resolve(pageJsonResponse(200, { ok: true, data: {
+        entries: [], total: 120, page: 2, pageSize: 50,
+        baseUrls: ['https://a.test/api', 'https://b.test/api'],
+        storage: 'sqlite', maxEntries: 500000
+    } }));
+    await flushPageMicrotasks();
+    assert.match(summary.textContent, /共 30 条 · 第 1 页/);
+});
+
+test('page script: usage logs clears filter when selected base URL vanishes', async () => {
+    const pending = [];
+    const page = createPageHarness(({ url }) => {
+        if (url === '/api/bootstrap') {
+            return pageJsonResponse(200, { ok: true, data: { token: 'vm-token' } });
+        }
+        if (url === '/api/session') return pageSessionResponse();
+        if (url.startsWith('/api/usage-logs')) {
+            const deferred = createPageDeferred();
+            pending.push(deferred);
+            return deferred.promise;
+        }
+        return pageJsonResponse(200, { ok: true, data: {} });
+    });
+    await flushPageMicrotasks();
+    pending[0].resolve(pageJsonResponse(200, { ok: true, data: {
+        entries: [], total: 1, page: 1, pageSize: 50,
+        baseUrls: ['https://a.test/api'], storage: 'sqlite', maxEntries: 500000
+    } }));
+    await flushPageMicrotasks();
+    const select = page.elements.usageLogsFilters.options.find((el) => el.id === 'usageLogsBaseUrl');
+    select.value = 'https://a.test/api';
+    await select.dispatch('change');
+    await flushPageMicrotasks();
+    // 记录被淘汰后 baseUrls 不再包含已选值：下拉与内部状态都应回落为「全部」。
+    pending[1].resolve(pageJsonResponse(200, { ok: true, data: {
+        entries: [], total: 0, page: 1, pageSize: 50,
+        baseUrls: [], storage: 'sqlite', maxEntries: 500000
+    } }));
+    await flushPageMicrotasks();
+    assert.equal(select.value, '');
 });
 
 test('API: /api/usage rejects invalid token and non-GET', async (t) => {

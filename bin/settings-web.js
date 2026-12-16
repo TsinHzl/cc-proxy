@@ -652,8 +652,8 @@ async function handleSettingsApiRequest(
         const page = Number(params.get('page') ?? '1');
         const pageSize = Number(params.get('pageSize') ?? '50');
         if ((baseUrl && !isHttpUrl(baseUrl))
-            || !Number.isInteger(page) || page < 1
-            || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 200) {
+            || !Number.isSafeInteger(page) || page < 1
+            || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 200) {
             sendJson(res, 400, { ok: false, error: '日志筛选或分页参数无效' });
             return;
         }

@@ -114,22 +114,40 @@ function openSqliteDb(DatabaseSync, file, readOnly) {
     if (readOnly) {
         if (!fs.existsSync(file)) return null;
         const db = new DatabaseSync(file, { readOnly: true });
-        db.exec('PRAGMA busy_timeout = 5000');
-        const table = db.prepare(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'usage_logs'"
-        ).get();
-        if (!table) {
+        try {
+            db.exec('PRAGMA busy_timeout = 5000');
+            const table = db.prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'usage_logs'"
+            ).get();
+            if (!table) {
+                try { db.close(); } catch { /* 忽略 */ }
+                return null;
+            }
+            return db;
+        } catch (err) {
+            // 损坏/被锁的库：先关闭已打开的连接再抛出，避免每次查询泄漏 fd。
             try { db.close(); } catch { /* 忽略 */ }
-            return null;
+            throw err;
         }
-        return db;
     }
     fs.mkdirSync(path.dirname(file), { recursive: true });
+    // 与 ~/.cc-proxy 其它文件一致：新建库收紧为 0600（-wal / -shm 继承主库权限）。
+    if (!fs.existsSync(file)) {
+        fs.closeSync(fs.openSync(file, 'a', 0o600));
+    }
+    try { fs.chmodSync(file, 0o600); } catch { /* 忽略 */ }
     const db = new DatabaseSync(file);
-    db.exec('PRAGMA journal_mode = WAL');
-    db.exec('PRAGMA busy_timeout = 5000');
-    db.exec(SQLITE_SCHEMA);
-    return db;
+    try {
+        db.exec('PRAGMA busy_timeout = 5000');
+        db.exec('PRAGMA journal_mode = WAL');
+        // record() 在请求完成热路径同步提交：NORMAL 已足够安全且免去每次 COMMIT 的 fsync。
+        db.exec('PRAGMA synchronous = NORMAL');
+        db.exec(SQLITE_SCHEMA);
+        return db;
+    } catch (err) {
+        try { db.close(); } catch { /* 忽略 */ }
+        throw err;
+    }
 }
 
 function decodeRow(row) {
@@ -168,12 +186,22 @@ function createSqliteStore({ DatabaseSync, file, now, maxEntries, readOnly }) {
         db = null;
     }
     if (!db) return null;
-    const insert = readOnly ? null : db.prepare(
-        'INSERT INTO usage_logs (time, upstream, base_url, model, status_code, '
-        + 'ttft_ms, thinking_rewritten, failed_over, request_headers, response_headers) '
-        + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    );
-    const trim = readOnly ? null : db.prepare('DELETE FROM usage_logs WHERE id <= ?');
+    let insert = null;
+    let trim = null;
+    try {
+        if (!readOnly) {
+            insert = db.prepare(
+                'INSERT INTO usage_logs (time, upstream, base_url, model, status_code, '
+                + 'ttft_ms, thinking_rewritten, failed_over, request_headers, response_headers) '
+                + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            );
+            trim = db.prepare('DELETE FROM usage_logs WHERE id <= ?');
+        }
+    } catch (err) {
+        // 表结构与当前版本不一致等：关闭连接再回退 JSON，避免句柄泄漏。
+        try { db.close(); } catch { /* 忽略 */ }
+        throw err;
+    }
     const record = (input) => {
         const entry = normalizeEntry(input, now().toISOString());
         try {
@@ -269,9 +297,7 @@ function createJsonStore({ file, now, maxEntries, debounceMs, readOnly }) {
         if (flushTimer) return;
         flushTimer = setTimeout(() => {
             flushTimer = null;
-            if (!readOnly) {
-                try { writeSnapshot(); } catch { /* 落盘失败不阻塞代理流量 */ }
-            }
+            flushNow();
         }, debounceMs);
         flushTimer.unref?.();
     };
@@ -307,6 +333,10 @@ function createJsonStore({ file, now, maxEntries, debounceMs, readOnly }) {
             if (flushTimer) {
                 clearTimeout(flushTimer);
                 flushTimer = null;
+                // 防抖窗口内尚未落盘的记录在关闭前写出，避免单独 close() 丢日志。
+                if (!readOnly) {
+                    try { writeSnapshot(); } catch { /* 落盘失败不阻塞代理流量 */ }
+                }
             }
         }
     };
