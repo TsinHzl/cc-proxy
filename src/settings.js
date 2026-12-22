@@ -16,7 +16,6 @@ export const DEFAULT_CONFIG = Object.freeze({
     forwardSuggestionMode: { enabled: false, baseUrls: [] },
     // 默认保持现有 thinking → text 展示；false 时恢复 CC 原生 thinking 块。
     thinkingAsText: true,
-    openaiAdapter: { enabled: false, baseUrls: [] },
     // Effort 覆写：开启时统一将 CC 请求体中的 effort 档位改写为 level，
     // 无论 CC 本地设置是什么。默认开启且为 high。
     // baseUrls 决定上游档位，未命中时使用全局 level。
@@ -71,61 +70,6 @@ function cleanBaseUrl(value) {
     } catch {
         return null;
     }
-}
-
-const OPENAI_FIELDS = new Set(['url', 'protocol', 'apiKeyEnv', 'modelMap', 'defaultModel']);
-
-function validModelId(value) {
-    return typeof value === 'string' && value.length > 0 && !/[\s=\x00-\x1f]/.test(value);
-}
-
-function validOpenaiRule(item, keys) {
-    if (item.protocol === 'anthropic') return Object.keys(item).length === 2;
-    if (!['chat', 'responses'].includes(item.protocol)
-        || Object.keys(item).some((key) => !OPENAI_FIELDS.has(key))) return false;
-    if (typeof item.apiKeyEnv !== 'string' || !/^CC_PROXY_OPENAI_KEY_[A-Z0-9_]+$/.test(item.apiKeyEnv)
-        || keys.has(item.apiKeyEnv)) return false;
-    const map = item.modelMap === undefined ? {} : item.modelMap;
-    return map !== null && typeof map === 'object' && !Array.isArray(map)
-        && Object.entries(map).every(([from, to]) => validModelId(from) && validModelId(to))
-        && (item.defaultModel === undefined || validModelId(item.defaultModel));
-}
-
-// API 严格拒绝整组非法规则；手改配置时保留已标记地址，但禁用损坏的绑定。
-export function parseOpenaiTargets(items, strict = true) {
-    if (!Array.isArray(items)) return strict ? null : [];
-    const targets = [];
-    const bases = new Set();
-    const keys = new Set();
-    for (const item of items) {
-        const url = cleanBaseUrl(item?.url);
-        const base = normalizeBaseUrl(url);
-        if (!base || bases.has(base)) {
-            if (strict) return null;
-            continue;
-        }
-        const parsed = new URL(url);
-        const valid = !parsed.username && !parsed.password && !/[?#]/.test(url)
-            && !/\/(?:chat\/completions|responses|messages)$/.test(base)
-            && validOpenaiRule(item, keys);
-        if (!valid) {
-            if (strict) return null;
-            if (item.protocol === 'anthropic') {
-                // 原生直通声明即使规则损坏也保持原生语义。
-                targets.push({ url: base, protocol: 'anthropic' });
-            } else {
-                const protocol = item.protocol === 'responses' ? 'responses' : 'chat';
-                targets.push({ url: base, protocol, apiKeyEnv: '', modelMap: {} });
-            }
-        } else if (item.protocol === 'anthropic') {
-            targets.push({ url, protocol: item.protocol });
-        } else {
-            keys.add(item.apiKeyEnv);
-            targets.push({ ...item, url, modelMap: item.modelMap ?? {} });
-        }
-        bases.add(base);
-    }
-    return targets;
 }
 
 // 纯字符串 URL 列表：丢弃非法项，按规范化地址去重并保留首项。
@@ -257,7 +201,6 @@ function normalizeConfig(raw) {
         thinkingWindow: { ...DEFAULT_CONFIG.thinkingWindow },
         forwardSuggestionMode: { ...DEFAULT_CONFIG.forwardSuggestionMode },
         thinkingAsText: DEFAULT_CONFIG.thinkingAsText,
-        openaiAdapter: { enabled: false, baseUrls: [] },
         effortOverride: { ...DEFAULT_CONFIG.effortOverride },
         systemPromptOverride: { ...DEFAULT_CONFIG.systemPromptOverride },
         usageScale: { ...DEFAULT_CONFIG.usageScale },
@@ -267,10 +210,6 @@ function normalizeConfig(raw) {
         upstreams: []
     };
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return config;
-    config.openaiAdapter = {
-        enabled: raw.openaiAdapter?.enabled === true,
-        baseUrls: parseOpenaiTargets(raw.openaiAdapter?.baseUrls, false)
-    };
     const tw = raw.thinkingWindow;
     if (tw && typeof tw === 'object' && !Array.isArray(tw)) {
         if (typeof tw.enabled === 'boolean') config.thinkingWindow.enabled = tw.enabled;
@@ -408,7 +347,6 @@ export function writeConfig(partial, envDir) {
     const file = path.join(dir, 'config.json');
     const current = readConfig(dir);
     const merged = normalizeConfig({
-        openaiAdapter: { ...current.openaiAdapter, ...partial?.openaiAdapter },
         thinkingWindow: { ...current.thinkingWindow, ...partial?.thinkingWindow },
         effortOverride: { ...current.effortOverride, ...partial?.effortOverride },
         systemPromptOverride: {

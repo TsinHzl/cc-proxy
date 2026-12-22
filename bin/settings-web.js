@@ -1,8 +1,7 @@
 import http from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { childEnvironment } from '../src/openai-routing.js';
-import { parseOpenaiTargets, readConfig, writeConfig } from '../src/settings.js';
+import { readConfig, writeConfig } from '../src/settings.js';
 import { defaultUsagePath, readRecentDays } from '../src/usage.js';
 import { createUsageStore } from '../src/usage-store.js';
 import { readHealthSnapshot, defaultHealthPath } from '../src/upstream-health.js';
@@ -32,8 +31,6 @@ const ALLOWED_KEYS = new Set([
     'forwardSuggestionMode.enabled',
     'forwardSuggestionMode.baseUrls',
     'thinkingAsText',
-    'openaiAdapter.enabled',
-    'openaiAdapter.baseUrls',
     'effortOverride.enabled',
     'effortOverride.level',
     'effortOverride.baseUrls',
@@ -76,7 +73,6 @@ function publicSettings(config) {
     return {
         forwardSuggestionMode: config.forwardSuggestionMode,
         thinkingAsText: config.thinkingAsText,
-        openaiAdapter: config.openaiAdapter,
         effortOverride: config.effortOverride,
         systemPromptOverride: config.systemPromptOverride,
         usageScale: config.usageScale
@@ -408,7 +404,6 @@ function isValidSettingsPatch(body) {
         return typeof body.value === 'number' && Number.isFinite(body.value)
             && body.value > 0 && body.value <= 10;
     }
-    if (body.key === 'openaiAdapter.baseUrls') return parseOpenaiTargets(body.value) !== null;
     if (body.key === 'usageScale.baseUrls') return isValidScaleTargetArray(body.value);
     if (body.key === 'effortOverride.baseUrls') return isValidEffortTargetArray(body.value);
     if (body.key === 'effortOverride.omitTopLevelBaseUrls') {
@@ -805,9 +800,6 @@ export function openSettingsPage(url, {
     let command;
     let args;
     let options = { detached: true, stdio: 'ignore' };
-    if (Object.keys(process.env).some((name) => /^CC_PROXY_OPENAI_KEY_/i.test(name))) {
-        options.env = childEnvironment();
-    }
     if (platform === 'win32') {
         command = 'rundll32.exe';
         args = ['url.dll,FileProtocolHandler', target.href];

@@ -9,7 +9,6 @@ const EXPECTED_DEFAULT_CONFIG = {
     thinkingWindow: { enabled: false, lines: 10 },
     forwardSuggestionMode: { enabled: false, baseUrls: [] },
     thinkingAsText: true,
-    openaiAdapter: { enabled: false, baseUrls: [] },
     effortOverride: { enabled: true, level: 'high', baseUrls: [], omitTopLevelBaseUrls: [] },
     systemPromptOverride: { enabled: false, prompt: '' },
     usageScale: { enabled: false, ratio: 1.0, baseUrls: [] },
@@ -76,7 +75,6 @@ test('readConfig: old config without thinkingAsText defaults it to true', (t) =>
         // 旧布尔 → 对象迁移：enabled 保留，列表为空。
         forwardSuggestionMode: { enabled: true, baseUrls: [] },
         thinkingAsText: true,
-        openaiAdapter: { enabled: false, baseUrls: [] },
         effortOverride: EXPECTED_DEFAULT_CONFIG.effortOverride,
         systemPromptOverride: { enabled: false, prompt: '' },
         usageScale: { enabled: false, ratio: 1, baseUrls: [] },
@@ -93,44 +91,12 @@ test('readConfig: explicit boolean false disables thinkingAsText', (t) => {
     assert.equal(readConfig(dir).thinkingAsText, false);
 });
 
-test('openaiAdapter: partial writes preserve rules, mappings and fallback', (t) => {
-    const dir = tmpDir(t);
-    const baseUrls = [
-        { url: 'https://a.test', protocol: 'anthropic' },
-        { url: 'https://b.test/v1', protocol: 'chat', apiKeyEnv: 'CC_PROXY_OPENAI_KEY_B',
-            modelMap: { small: 'fast' }, defaultModel: 'main' },
-        { url: 'https://c.test', protocol: 'responses', apiKeyEnv: 'CC_PROXY_OPENAI_KEY_C',
-            modelMap: {}, defaultModel: 'other' }
-    ];
-    writeConfig({ openaiAdapter: { baseUrls } }, dir);
-    writeConfig({ openaiAdapter: { enabled: true } }, dir);
-    writeConfig({ thinkingAsText: false }, dir);
-    assert.deepEqual(readConfig(dir).openaiAdapter, { enabled: true, baseUrls });
-    writeConfig({ openaiAdapter: { enabled: false } }, dir);
-    assert.deepEqual(readConfig(dir).openaiAdapter, { enabled: false, baseUrls });
-});
-
-test('openaiAdapter: invalid key binding cannot turn a marked target into a native target', (t) => {
-    const dir = tmpDir(t);
-    const rule = { url: 'https://a.test:443', protocol: 'chat', apiKeyEnv: 'PATH', apiKey: 'invalid' };
-    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
-        openaiAdapter: { enabled: 'yes', baseUrls: [rule] }
-    }));
-    assert.deepEqual(readConfig(dir).openaiAdapter, {
-        enabled: false, baseUrls: [{ url: rule.url, protocol: 'chat', apiKeyEnv: '', modelMap: {} }]
-    });
-});
-
-test('openaiAdapter: degraded anthropic rule keeps native protocol', (t) => {
+test('readConfig: ignores removed openaiAdapter rules', (t) => {
     const dir = tmpDir(t);
     fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
-        openaiAdapter: { enabled: true, baseUrls: [
-            { url: 'https://a.test:443', protocol: 'anthropic', apiKeyEnv: 'CC_PROXY_OPENAI_KEY_A' }
-        ] }
+        openaiAdapter: { enabled: true, baseUrls: [{ url: 'https://a.test', protocol: 'chat' }] }
     }));
-    assert.deepEqual(readConfig(dir).openaiAdapter, {
-        enabled: true, baseUrls: [{ url: 'https://a.test:443', protocol: 'anthropic' }]
-    });
+    assert.deepEqual(readConfig(dir), DEFAULT_CONFIG);
 });
 
 // ---------- effortOverride ----------
@@ -879,7 +845,6 @@ test('writeConfig: cross-field partial writes preserve unrelated settings', (t) 
         thinkingWindow: { enabled: true, lines: 40 },
         forwardSuggestionMode: { enabled: true, baseUrls: [] },
         thinkingAsText: false,
-        openaiAdapter: { enabled: false, baseUrls: [] },
         effortOverride: { enabled: false, level: 'low', baseUrls: ['https://a.com'], omitTopLevelBaseUrls: [] },
         systemPromptOverride: { enabled: false, prompt: '' },
         usageScale: { enabled: false, ratio: 1, baseUrls: [] },
@@ -894,7 +859,6 @@ test('writeConfig: cross-field partial writes preserve unrelated settings', (t) 
         thinkingWindow: { enabled: true, lines: 40 },
         forwardSuggestionMode: { enabled: false, baseUrls: [] },
         thinkingAsText: false,
-        openaiAdapter: { enabled: false, baseUrls: [] },
         effortOverride: { enabled: false, level: 'low', baseUrls: ['https://a.com'], omitTopLevelBaseUrls: [] },
         systemPromptOverride: { enabled: false, prompt: '' },
         usageScale: { enabled: false, ratio: 1, baseUrls: [] },
@@ -909,7 +873,6 @@ test('writeConfig: cross-field partial writes preserve unrelated settings', (t) 
         thinkingWindow: { enabled: true, lines: 40 },
         forwardSuggestionMode: { enabled: false, baseUrls: [] },
         thinkingAsText: true,
-        openaiAdapter: { enabled: false, baseUrls: [] },
         effortOverride: { enabled: false, level: 'low', baseUrls: ['https://a.com'], omitTopLevelBaseUrls: [] },
         systemPromptOverride: { enabled: false, prompt: '' },
         usageScale: { enabled: false, ratio: 1, baseUrls: [] },
@@ -924,7 +887,6 @@ test('writeConfig: cross-field partial writes preserve unrelated settings', (t) 
         thinkingWindow: { enabled: true, lines: 40 },
         forwardSuggestionMode: { enabled: false, baseUrls: [] },
         thinkingAsText: true,
-        openaiAdapter: { enabled: false, baseUrls: [] },
         // 未提交 baseUrls：逐字段合并保留原列表（不被重置为空）。
         effortOverride: { enabled: true, level: 'medium', baseUrls: ['https://a.com'], omitTopLevelBaseUrls: [] },
         systemPromptOverride: { enabled: false, prompt: '' },

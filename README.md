@@ -94,16 +94,6 @@ ANTHROPIC_BASE_URL=https://gw.example.com/api cc-proxy
 
 > 代理会先把该变量保存为转发目标，再替换为本地地址传给 claude，因此原有配置不会丢失。
 
-### 使用仅支持 OpenAI 协议的上游
-
-1. 在启动代理的环境中设置 `ANTHROPIC_BASE_URL` 和独立密钥变量（如 `CC_PROXY_OPENAI_KEY_MAIN`）。不要把实际密钥填入设置页。请使用可信的 HTTPS 地址；明文 HTTP 会暴露凭据。
-2. 运行 `cc-proxy --setting`，在「上游协议」添加与主地址或某个 `upstreams` 地址完全匹配的规则。选择 Chat Completions 或 Responses，填写变量名及模型映射（每行 `请求模型=实际模型`）。可只填兜底模型，让所有请求使用它。
-3. 点击「保存规则」，开启「OpenAI 协议转换」，重新启动 `cc-proxy`。规则不新增连接。精确模型映射优先，未命中才用本条兜底；缺密钥、没有适用模型或关闭开关时，跳过该 OpenAI 目标。
-
-填写基础地址而非完整接口。根地址或路径前缀后追加 `/v1/chat/completions` 或 `/v1/responses`；末尾已有 `/v1` 不重复追加。匹配忽略默认端口与尾斜杠，但不继承父路径。未匹配地址按原生 Anthropic 转发，可能携带 CC 凭据，启动前请核对地址。OpenAI 目标不继承 CC 或备用上游的认证头。
-
-仅转换 CC 的 `POST /v1/messages`。支持 JSON、SSE、客户端函数工具和图片。Chat 的工具图片改作附带调用 ID 的用户消息；Responses 保留图文工具结果。模型须支持相应能力。PDF、服务端专有工具、结构化输出格式不在支持范围；不转发原生 thinking、effort 和缓存提示。不支持的请求只尝试合格目标；`count_tokens` 等其他路径只走原生目标，无可用目标时返回错误。上游未返回用量时不记账。
-
 ### 多上游故障转移
 
 在 `~/.cc-proxy/config.json` 中配置 `upstreams` 数组可启用备用上游（启动时读取一次并固定）：
@@ -168,12 +158,11 @@ key）。全部上游失败时，客户端收到最后一个错误响应。`name
 cc-proxy --setting
 ```
 
-启动仅监听 `127.0.0.1` 的临时 Web 设置服务，并自动打开默认浏览器。页面包含六个开关与三个只读看板：
+启动仅监听 `127.0.0.1` 的临时 Web 设置服务，并自动打开默认浏览器。页面包含五个开关与三个只读看板：
 
 - `Suggestion Mode 输入建议转发`：默认关闭；开启后把输入建议请求转发上游并额外消耗 token。可配置目标上游列表，每个目标上游可覆盖为「强制转发 / 强制拦截」，未命中条目按全局开关。
 - `思考内容文本化展示`：默认开启；关闭后恢复 Claude Code 原生折叠 Thinking 块。
 - `Effort 覆写`：默认开启（high）；原生 Anthropic 请求以所选档位转发，可按上游指定独立档位，未命中按全局档位覆写。
-- `OpenAI 协议转换`：默认关闭；为已配置的上游选择协议、密钥环境变量名和模型映射。
 - `系统提示词覆写`：默认关闭；开启后所有请求的 system 提示词被替换为输入框内容。
 - `用量展示缩放`：默认关闭；开启后按比例缩放返回给 Claude Code 的上下文用量（详见下方小节）。
 
@@ -199,10 +188,10 @@ cc-proxy --setting
 | `GET` | `/api/upstream-health` | 上游健康快照 |
 | `GET` | `/api/usage-logs?baseUrl=&page=&pageSize=` | 使用日志分页查询（Base URL 精确筛选） |
 
-> 设置页可编辑六个开关及对应规则；`upstreams`、`alerts`、`usageAlert`、
+> 设置页可编辑五个开关及对应规则；`upstreams`、`alerts`、`usageAlert`、
 > `models` 以及保留字段 `thinkingWindow` 需手改 `config.json`。
 
-开关即时保存，协议规则点击「保存规则」后保存。配置原子写入 `~/.cc-proxy/config.json`，下次启动代理会话生效。新文件权限为 `0600`，更新时保留原权限。初始化和保存期间禁用控件；保存失败时回滚至服务端最近返回的设置。
+开关即时保存。配置原子写入 `~/.cc-proxy/config.json`，下次启动代理会话生效。新文件权限为 `0600`，更新时保留原权限。初始化和保存期间禁用控件；保存失败时回滚至服务端最近返回的设置。
 
 配置键与页面区块对应如下（`~/.cc-proxy/config.json`）：
 
@@ -213,7 +202,6 @@ cc-proxy --setting
 | `effortOverride` | `{ enabled: true, level: 'high', baseUrls: [], omitTopLevelBaseUrls: [] }` | ✅ |
 | `systemPromptOverride` | `{ enabled: false, prompt: '' }` | ✅ |
 | `usageScale` | `{ enabled: false, ratio: 1.0, baseUrls: [] }` | ✅ |
-| `openaiAdapter` | `{ enabled: false, baseUrls: [] }` | ✅ |
 | `upstreams` | `[]` | ❌ |
 | `alerts` | `{ dailyTokens: 0, dailyCost: 0 }` | ❌ |
 | `usageAlert` | `{ warnThreshold: 0.8, limitThreshold: 1.0 }` | ❌ |
@@ -249,7 +237,7 @@ cc-proxy --setting
 
 开启覆写后，代理默认将 `output_config.effort` 和顶层 `effort` 都写为配置档位。
 
-使用拒绝顶层 `effort` 的网关时，在 `cc-proxy --setting` →「Effort 覆写」→「省略顶层 effort 的上游 Base URL」中添加地址，保存后重新启动会话。该列表（`omitTopLevelBaseUrls`）按与 `baseUrls` 相同的规则独立匹配，无需重复填写档位列表。命中时连客户端自带的顶层 `effort` 也会移除，保留 `output_config.effort`。留空或未命中时仍写入两处；关闭覆写或使用 OpenAI 协议适配时不处理。
+使用拒绝顶层 `effort` 的网关时，在 `cc-proxy --setting` →「Effort 覆写」→「省略顶层 effort 的上游 Base URL」中添加地址，保存后重新启动会话。该列表（`omitTopLevelBaseUrls`）按与 `baseUrls` 相同的规则独立匹配，无需重复填写档位列表。命中时连客户端自带的顶层 `effort` 也会移除，保留 `output_config.effort`。留空或未命中时仍写入两处；关闭覆写时不处理。
 
 - **默认开启且为 high**：出厂即为 `enabled: true` / `level: high`，即未配置也统一以 high 转发；关闭后按字节透传，恢复 CC 本地档位。
 - **档位可选**：`low` / `medium` / `high` / `xhigh` / `max` / `ultracode`；非法值回退 `high`。
@@ -443,7 +431,6 @@ CC_PROXY_DEBUG=1 cc-proxy
 | 变量 | 默认 | 作用 |
 |---|---|---|
 | `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | 主上游；代理启动时读取并保存，spawn claude 时替换为本地地址 |
-| `CC_PROXY_OPENAI_KEY_*` | 未设置 | 每个 OpenAI 目标使用独立的环境变量；后缀仅允许大写字母、数字、下划线 |
 | `CLAUDE_PROXY_BIN` | `claude` | 被 spawn 的 Claude Code 可执行名，可用于指向特定安装 |
 | `CC_PROXY_LOG` | 未设置（静默） | `=1` 时恢复 stderr 日志，并在 claude 退出时打印用量与延迟汇总 |
 | `CC_PROXY_DEBUG` | 未设置 | `=1` 时把每请求详情与 SSE 事件落盘到 `~/.cc-proxy/logs/` |

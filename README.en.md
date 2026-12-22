@@ -104,16 +104,6 @@ ANTHROPIC_BASE_URL=https://gw.example.com/api cc-proxy
 > The variable is saved as the forwarding target first, then replaced with the local
 > address for claude, so your existing configuration is not lost.
 
-### OpenAI-only upstreams
-
-1. Set `ANTHROPIC_BASE_URL` and a dedicated key variable such as `CC_PROXY_OPENAI_KEY_MAIN` in the proxy environment. Never enter the secret on the settings page. Use trusted HTTPS endpoints; plain HTTP exposes credentials.
-2. Run `cc-proxy --setting`. Under 上游协议, add a rule matching the primary or an existing `upstreams` base URL. Choose Chat Completions or Responses, enter the variable name and map models with one `requested=actual` pair per line. A fallback model alone can cover all requests.
-3. Click 保存规则, enable OpenAI 协议转换 and restart `cc-proxy`. Rules do not create connections. Exact model mappings precede the per-target fallback. A missing key, missing model or disabled switch excludes that OpenAI target.
-
-Use a base URL, not a full endpoint. The proxy appends `/v1/chat/completions` or `/v1/responses` without duplicating a trailing `/v1`. Matching normalizes default ports and trailing slashes but does not inherit parent paths. Verify the address: unmatched targets use native Anthropic forwarding and may receive CC credentials. OpenAI targets inherit neither CC nor backup authentication headers.
-
-Only CC `POST /v1/messages` requests are converted. JSON, SSE, client function tools and images require corresponding model support. Chat tool images become user content labeled with the call ID; Responses keeps them in tool results. PDFs, provider-hosted tools and structured output formats are unsupported. Native thinking, effort and cache hints are not forwarded. Other paths such as `count_tokens` require a native upstream. No eligible target yields an error. Missing usage is not recorded.
-
 ### Multi-upstream failover
 
 Configure an `upstreams` array in `~/.cc-proxy/config.json` to enable backup
@@ -192,7 +182,7 @@ cc-proxy --setting
 ```
 
 Starts a temporary web settings server bound to `127.0.0.1` and opens your default
-browser. The page holds six switches and three read-only dashboards.
+browser. The page holds five switches and three read-only dashboards.
 
 Switches (written to `~/.cc-proxy/config.json` immediately and atomically; they take
 effect on the next proxy session; the initial `/api/settings` read drives the controls,
@@ -201,7 +191,6 @@ and a save failure rolls back to the last server-authoritative state):
 - `Suggestion Mode 输入建议转发` — off by default; when on, suggestion requests are forwarded upstream (extra token cost). Supports a target-upstream list where each entry can override to "force forward / force intercept"; unmatched entries follow the global switch.
 - `思考内容文本化展示` — on by default; turn it off to restore Claude Code's native collapsed Thinking block.
 - `Effort 覆写` — on by default (`high`); native Anthropic requests use the selected level with per-target overrides.
-- `OpenAI 协议转换` — off by default; click 保存规则 to save protocol, key variable name and model mappings per upstream.
 - `系统提示词覆写` — off by default; replaces the `system` field of every request with the text in the box.
 - `用量展示缩放` — off by default; scales the context usage reported to Claude Code by a ratio.
 
@@ -229,7 +218,7 @@ Full endpoint list:
 | `GET` | `/api/upstream-health` | Upstream health snapshot |
 | `GET` | `/api/usage-logs?baseUrl=&page=&pageSize=` | Paginated usage logs with exact Base URL filter |
 
-> The settings page edits six switches and their associated rules; `upstreams`,
+> The settings page edits five switches and their associated rules; `upstreams`,
 > `alerts`, `usageAlert`, `models` and the retained `thinkingWindow` field must be
 > edited by hand in `config.json`.
 
@@ -263,7 +252,6 @@ map to page sections as follows:
 | `effortOverride` | `{ enabled: true, level: 'high', baseUrls: [], omitTopLevelBaseUrls: [] }` | ✅ |
 | `systemPromptOverride` | `{ enabled: false, prompt: '' }` | ✅ |
 | `usageScale` | `{ enabled: false, ratio: 1.0, baseUrls: [] }` | ✅ |
-| `openaiAdapter` | `{ enabled: false, baseUrls: [] }` | ✅ |
 | `upstreams` | `[]` | ❌ |
 | `alerts` | `{ dailyTokens: 0, dailyCost: 0 }` | ❌ |
 | `usageAlert` | `{ warnThreshold: 0.8, limitThreshold: 1.0 }` | ❌ |
@@ -330,7 +318,7 @@ If a gateway rejects top-level `effort`, add its base URL under `cc-proxy --sett
 (`omitTopLevelBaseUrls`) uses the same matching rules as `baseUrls` but works independently.
 A match removes even a client-supplied top-level `effort` and keeps `output_config.effort`.
 An empty list or a miss keeps both fields. This setting has no effect when the override
-is off or when the proxy adapts a request to an OpenAI protocol.
+is off.
 
 - **On by default at `high`**: factory default is `enabled: true` / `level: high`, so
   even unconfigured everything forwards as `high`; turning it off passes bytes through
@@ -648,7 +636,6 @@ All state lives under `~/.cc-proxy/`:
 | Variable | Default | Purpose |
 |---|---|---|
 | `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | Primary upstream; read and saved at startup, then replaced with the local address when spawning claude |
-| `CC_PROXY_OPENAI_KEY_*` | unset | Dedicated key per OpenAI target; use uppercase letters, digits and underscores in the suffix |
 | `CLAUDE_PROXY_BIN` | `claude` | Executable name spawned as Claude Code, e.g. to point at a specific install |
 | `CC_PROXY_LOG` | unset (silent) | `=1` restores stderr logging and prints the usage / latency summary when claude exits |
 | `CC_PROXY_DEBUG` | unset | `=1` writes per-request details and SSE events to `~/.cc-proxy/logs/` |

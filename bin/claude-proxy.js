@@ -8,7 +8,6 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { childEnvironment } from '../src/openai-routing.js';
 import { createProxyServer } from '../src/proxy.js';
 import { createUsageStore, importJsonHistory } from '../src/usage-store.js';
 import { createLatencyTracker, formatLatencySummary } from '../src/latency.js';
@@ -117,7 +116,6 @@ export async function main({
     }
     const server = createProxy({
         baseUrlEnv: originalBase,
-        openaiAdapter: settings.openaiAdapter,
         usageTracker,
         latencyTracker,
         upstreamHealth,
@@ -148,7 +146,7 @@ export async function main({
 
         const child = spawnProcess(CLAUDE_BIN, argv.slice(2), {
             stdio: 'inherit',
-            env: { ...childEnvironment(), ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}` }
+            env: { ...process.env, ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}` }
         });
 
         // Ctrl+C goes to the child (it owns the terminal); the proxy shuts
