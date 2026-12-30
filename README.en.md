@@ -6,7 +6,7 @@
 
 A local transparent proxy for Claude Code: it lets sessions that talk directly to
 the Anthropic API or any third-party gateway display deep-thinking output as
-`💭 Thinking` dim lines streamed in real time (ported from agy-cc-proxy). When a
+`💭 Thinking` dim italic lines streamed in real time (ported from agy-cc-proxy). When a
 thinking block ends it collapses into Claude Code's native collapsible thinking
 block, which you can expand at any time.
 
@@ -152,7 +152,7 @@ Applies only when the client UA starts with `claude-cli` / `claude-code` (follow
 
 ```
 💭 Thinking
-line-by-line reasoning (dimmed)
+line-by-line reasoning (dimmed, italic)
 ```
 
 When the block ends a duration line is appended (`💭 Thought for 12s`, or `1m16s`

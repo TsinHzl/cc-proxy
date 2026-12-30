@@ -4,14 +4,20 @@ import { logger } from './logger.js';
 export const MAX_THINKING_TEXT_BLOCK_BYTES = 256 * 1024;
 export const MAX_THINKING_TEXT_RESPONSE_BYTES = 1024 * 1024;
 
-const ANSI_DIM = '\x1b[2m';
+// Dim + italic: thinking preview lines render dimmed and italic.
+const ANSI_DIM = '\x1b[2;3m';
+// Previous dim-only sequence: kept in history-strip regexes so rendered
+// history from before the italic style is still stripped.
+const ANSI_DIM_LEGACY = '\x1b[2m';
 const ANSI_RESET = '\x1b[0m';
-// Style: dim wraps each line individually and resets before every newline so
-// styling never spans lines. No `> ` prefix: a dim plain line avoids the
-// blockquote bar Claude Code renders for quoted lines.
+// Style: dim+italic wraps each line individually and resets before every
+// newline so styling never spans lines. No `> ` prefix: a styled plain line
+// avoids the blockquote bar Claude Code renders for quoted lines.
 const THINKING_TEXT_HEADER_LINE = `${ANSI_DIM}💭 Thinking${ANSI_RESET}`;
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const THINKING_TEXT_LINE_RE = `\\n${escapeRegExp(ANSI_DIM)}[^\\n]*?${escapeRegExp(ANSI_RESET)}`;
+const THINKING_TEXT_STYLE_PREFIX = `(?:${escapeRegExp(ANSI_DIM)}|${escapeRegExp(ANSI_DIM_LEGACY)})`;
+const THINKING_TEXT_HEADER_LINE_RE = `${THINKING_TEXT_STYLE_PREFIX}💭 Thinking${escapeRegExp(ANSI_RESET)}`;
+const THINKING_TEXT_LINE_RE = `\\n${THINKING_TEXT_STYLE_PREFIX}[^\\n]*?${escapeRegExp(ANSI_RESET)}`;
 // Duration line is stripped as its own pass (not folded into the block regex):
 // a combined `HEADER(?:LINE)*DURATION?` makes the optional group fail on
 // blocks without a duration line. It eats one trailing newline — the streaming
@@ -19,23 +25,23 @@ const THINKING_TEXT_LINE_RE = `\\n${escapeRegExp(ANSI_DIM)}[^\\n]*?${escapeRegEx
 // recap concatenates this text block with the next one (the answer); without
 // it the "💭 Thought for Xs" line and the answer render on the same line.
 const THINKING_TEXT_DURATION_LINE_RE = new RegExp(
-    `\\n?${escapeRegExp(ANSI_DIM)}💭 Thought for (?:\\d+m)?\\d+s${escapeRegExp(ANSI_RESET)}\\n?`,
+    `\\n?${THINKING_TEXT_STYLE_PREFIX}💭 Thought for (?:\\d+m)?\\d+s${escapeRegExp(ANSI_RESET)}\\n?`,
     'g'
 );
 const THINKING_TEXT_BLOCK_RE = new RegExp(
-    `${escapeRegExp(THINKING_TEXT_HEADER_LINE)}(?:${THINKING_TEXT_LINE_RE})*`,
+    `${THINKING_TEXT_HEADER_LINE_RE}(?:${THINKING_TEXT_LINE_RE})*`,
     'g'
 );
 // Legacy marker-prefixed format (whole-block dim + invisible marker) kept so
 // history rendered by older versions is still stripped from conversations.
-const LEGACY_THINKING_TEXT_PREFIX = `${ANSI_DIM}> 💭 Thinking⁣agy-thinking-text-v1⁣`;
+const LEGACY_THINKING_TEXT_PREFIX = `${ANSI_DIM_LEGACY}> 💭 Thinking⁣agy-thinking-text-v1⁣`;
 const LEGACY_THINKING_TEXT_BLOCK_RE = new RegExp(
     `${escapeRegExp(LEGACY_THINKING_TEXT_PREFIX)}\\n?(?:> [^\\r\\n]*(?:\\r?\\n|(?=${escapeRegExp(ANSI_RESET)})))*${escapeRegExp(ANSI_RESET)}`,
     'g'
 );
 // Previous blockquote format (`> ` prefix per line, no marker) so history
 // rendered before the bar-less style is still stripped from conversations.
-const QUOTED_THINKING_TEXT_HEADER_LINE = `> ${ANSI_DIM}💭 Thinking${ANSI_RESET}`;
+const QUOTED_THINKING_TEXT_HEADER_LINE = `> ${ANSI_DIM_LEGACY}💭 Thinking${ANSI_RESET}`;
 const QUOTED_THINKING_TEXT_BLOCK_RE = new RegExp(
     `${escapeRegExp(QUOTED_THINKING_TEXT_HEADER_LINE)}(?:\\n> [^\\n]*?${escapeRegExp(ANSI_RESET)})*`,
     'g'

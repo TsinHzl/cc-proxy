@@ -17,7 +17,8 @@ import { createProxyServer } from '../src/proxy.js';
 import { createUsageLogStore } from '../src/request-log.js';
 import { resolveUpstream } from '../src/upstream.js';
 
-const ANSI_DIM = '\x1b[2m';
+const ANSI_DIM = '\x1b[2;3m';
+const ANSI_DIM_LEGACY = '\x1b[2m';
 const ANSI_RESET = '\x1b[0m';
 const HEADER = `${ANSI_DIM}💭 Thinking${ANSI_RESET}`;
 
@@ -48,7 +49,7 @@ test('formatDurationLine: <60s shows Xs, >=60s shows XmYs, 1s floor', () => {
 
 // ---------- 渲染格式 ----------
 
-test('formatThinkingAsText: header + dim per-line, no trailing newline', () => {
+test('formatThinkingAsText: header + dim-italic per-line, no trailing newline', () => {
     const out = formatThinkingAsText('line one\nline two');
     assert.equal(out, `${HEADER}\n${ANSI_DIM}line one${ANSI_RESET}\n${ANSI_DIM}line two${ANSI_RESET}`);
 });
@@ -322,7 +323,7 @@ test('stripThinkingTextHistory: removes rendered thinking blocks from text block
 });
 
 test('stripThinkingTextHistory: string content stripped, legacy marker variant stripped', () => {
-    const LEGACY_PREFIX = `${ANSI_DIM}> 💭 Thinking⁣agy-thinking-text-v1⁣`;
+    const LEGACY_PREFIX = `${ANSI_DIM_LEGACY}> 💭 Thinking⁣agy-thinking-text-v1⁣`;
     const legacyBlock = `${LEGACY_PREFIX}\n> old\n${ANSI_RESET}`;
     const messages = [{
         role: 'assistant',
@@ -336,16 +337,28 @@ test('stripThinkingTextHistory: string content stripped, legacy marker variant s
 });
 
 test('stripThinkingTextHistory: previous quoted (`> ` prefix) format stripped', () => {
-    const QUOTED_HEADER = `> ${ANSI_DIM}💭 Thinking${ANSI_RESET}`;
+    const QUOTED_HEADER = `> ${ANSI_DIM_LEGACY}💭 Thinking${ANSI_RESET}`;
     const messages = [{
         role: 'assistant',
-        content: `a\n${QUOTED_HEADER}\n> ${ANSI_DIM}quoted thought${ANSI_RESET}\nb`
+        content: `a\n${QUOTED_HEADER}\n> ${ANSI_DIM_LEGACY}quoted thought${ANSI_RESET}\nb`
     }];
     const out = stripThinkingTextHistory(messages);
     assert.ok(!out[0].content.includes('💭'));
     assert.ok(!out[0].content.includes('quoted thought'));
     assert.ok(out[0].content.startsWith('a\n'));
     assert.ok(out[0].content.endsWith('\nb'));
+});
+
+test('stripThinkingTextHistory: previous dim-only format stripped', () => {
+    const messages = [{
+        role: 'assistant',
+        content: `a\n${ANSI_DIM_LEGACY}💭 Thinking${ANSI_RESET}\n${ANSI_DIM_LEGACY}old thought${ANSI_RESET}\n${ANSI_DIM_LEGACY}💭 Thought for 3s${ANSI_RESET}\nb`
+    }];
+    const out = stripThinkingTextHistory(messages);
+    assert.ok(!out[0].content.includes('💭'));
+    assert.ok(!out[0].content.includes('old thought'));
+    assert.ok(out[0].content.startsWith('a\n'));
+    assert.ok(out[0].content.endsWith('b'));
 });
 
 test('stripThinkingTextHistory: non-array / non-assistant passthrough', () => {
@@ -544,7 +557,7 @@ test('proxy e2e: rewrites thinking to text for CC UA, splits across chunks', asy
         assert.equal(res.status, 200);
         const raw = await res.text();
         assert.ok(raw.includes('💭 Thinking'), 'rendered header present');
-        assert.ok(raw.includes(`\\n\\u001b[2mdeep thought\\u001b[0m`), 'dim line rendering present');
+        assert.ok(raw.includes(`\\n\\u001b[2;3mdeep thought\\u001b[0m`), 'dim-italic line rendering present');
         assert.ok(raw.includes('second line'));
         assert.ok(raw.includes('"content_block":{"type":"thinking","thinking":"","signature":""}'), 'collapse thinking block emitted');
         assert.ok(raw.includes('"type":"signature_delta","signature":"xyz"'), 'signature preserved on collapsed thinking block');

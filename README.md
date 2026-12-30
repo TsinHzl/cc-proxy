@@ -5,7 +5,7 @@
 # cc-proxy
 
 claude code 本地代理：让直连 Anthropic API / 任意第三方网关的 Claude Code 会话，
-也能实时展示深度思考文案（`💭 Thinking` 暗色逐行流式渲染，移植自 agy-cc-proxy）。
+也能实时展示深度思考文案（`💭 Thinking` 暗色斜体逐行流式渲染，移植自 agy-cc-proxy）。
 流式结束后自动折叠为 Claude Code 原生可折叠 thinking 块，可随时展开。
 
 ![Thinking 渲染效果](docs/screenshot-thinking.png)
@@ -134,7 +134,7 @@ key）。全部上游失败时，客户端收到最后一个错误响应。`name
 
 ```
 💭 Thinking
-逐行的思考内容（暗色显示）
+逐行的思考内容（暗色斜体显示）
 ```
 
 每个思考块结束时追加一行时长摘要（`💭 Thought for 12s`，≥60s 显示 `1m16s`）。

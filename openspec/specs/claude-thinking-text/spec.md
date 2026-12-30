@@ -1,12 +1,12 @@
 # claude-thinking-text
 
 ## Purpose
-cc-proxy 本地透明代理为 Claude Code 客户端提供深度思考文本化渲染能力：将上游 Anthropic SSE 流中的 thinking 块转换为 Claude Code 可直接展示的 dim blockquote 文本块，格式与 agy-cc-proxy 实现保持一致。
+cc-proxy 本地透明代理为 Claude Code 客户端提供深度思考文本化渲染能力：将上游 Anthropic SSE 流中的 thinking 块转换为 Claude Code 可直接展示的 dim 斜体文本块。
 
 ## Requirements
 
 ### Requirement: thinking 块文本化渲染
-代理 SHALL 在 `thinkingAsText=true`、响应为 SSE 且客户端 UA 匹配 `/^(?:claude-cli|claude-code)(?:\/|\s|$)/i` 时，将流中的 thinking 内容块转换为 text 内容块：首 delta 为 header 行 `> \x1b[2m💭 Thinking\x1b[0m`，后续每行为 `\n> \x1b[2m<line>\x1b[0m`；`thinkingAsText=false` 时 SHALL 保留原生 thinking 事件语义。
+代理 SHALL 在 `thinkingAsText=true`、响应为 SSE 且客户端 UA 匹配 `/^(?:claude-cli|claude-code)(?:\/|\s|$)/i` 时，将流中的 thinking 内容块转换为 text 内容块：首 delta 为 header 行 `\x1b[2;3m💭 Thinking\x1b[0m`，后续每行为 `\n\x1b[2;3m<line>\x1b[0m`；`thinkingAsText=false` 时 SHALL 保留原生 thinking 事件语义。
 
 #### Scenario: 文本化模式
 - **GIVEN** `thinkingAsText=true`
@@ -60,7 +60,7 @@ cc-proxy 本地透明代理为 Claude Code 客户端提供深度思考文本化�
 - **THEN** 上游请求发往 `https://api.anthropic.com`（同路径拼接规则）
 
 ### Requirement: 请求侧历史剥离
-代理 SHALL 在 CC UA 请求的 messages 中，将 assistant 历史消息里已渲染的 thinking 文本块（首行为 `> \x1b[2m💭 Thinking\x1b[0m` 或 legacy 无 ANSI 变体）剥离，防止多轮上下文膨胀。
+代理 SHALL 在 CC UA 请求的 messages 中，将 assistant 历史消息里已渲染的 thinking 文本块（首行为 `\x1b[2;3m` / 旧 `\x1b[2m` 的 `💭 Thinking` 行，或 legacy 无 ANSI 变体）剥离，防止多轮上下文膨胀。
 
 #### Scenario: 历史渲染文本剥离
 - **WHEN** 请求 messages 的 assistant content 含已渲染的 `> 💭 Thinking` blockquote 文本块
@@ -74,7 +74,7 @@ cc-proxy 本地透明代理为 Claude Code 客户端提供深度思考文本化�
 - **THEN** thinking_delta 与 signature_delta 原样转发
 
 ### Requirement: 非流式响应文本化
-代理 SHALL 对 CC UA 的非流式 message JSON 按 `thinkingAsText` 配置处理：开启时将 thinking content 块转换为带 header 的 dim blockquote text 块并剥离签名；关闭时 SHALL 保留原始响应 body 与 thinking signature。非 message JSON 与错误响应 SHALL 原样透传。
+代理 SHALL 对 CC UA 的非流式 message JSON 按 `thinkingAsText` 配置处理：开启时将 thinking content 块转换为带 header 的 dim 斜体 text 块并剥离签名；关闭时 SHALL 保留原始响应 body 与 thinking signature。非 message JSON 与错误响应 SHALL 原样透传。
 
 #### Scenario: 非流式文本化
 - **GIVEN** `thinkingAsText=true`

@@ -13,8 +13,8 @@
 - 请求侧改写（仅 UA 匹配 `claude-cli`/`claude-code`）：thinking 历史剥离（三种历史格式；
   丢弃无有效 signature 的 thinking 块）、effort 覆写（写 `effort` 与 `output_config.effort`）、
   system prompt 捕获与覆写、Suggestion Mode 识别与拦截
-- 响应侧改写（仅 CC UA + SSE / message JSON）：thinking→text 流式 dim 文本预览（header
-  `💭 Thinking` + 逐行 dim 文本 + 时长行 `💭 Thought for Xs`），块结束同 index 回写原生
+- 响应侧改写（仅 CC UA + SSE / message JSON）：thinking→text 流式 dim+斜体 文本预览（header
+  `💭 Thinking` + 逐行 dim+斜体 文本 + 时长行 `💭 Thought for Xs`），块结束同 index 回写原生
   thinking 块（含签名，CC 折叠为 `Thought for Xs`）；usage 提取（内部真实值）、usage 展示
   缩放（客户端可见值）
 - 非 CC UA、非 SSE、非 message JSON、错误响应一律原样透传；非 CC UA 不计入 usage 与
@@ -57,7 +57,7 @@ src/proxy.js                             # HTTP 代理服务器与响应改写�
 src/upstream.js                          # 上游地址解析、同上游重试与故障转移
 src/upstream-health.js                   # 上游健康统计（滚动成功率 / TTFT 样本）
 src/upstream-breaker.js                  # 上游熔断器
-src/thinking-text.js                     # thinking→text 流式 dim 预览 + 块结束回写原生 thinking 块 + 历史剥离（派生自 agy-cc-proxy）
+src/thinking-text.js                     # thinking→text 流式 dim+斜体 预览 + 块结束回写原生 thinking 块 + 历史剥离（派生自 agy-cc-proxy）
 src/suggestion-mode.js                   # Suggestion Mode 请求识别与空响应构建
 src/system-prompt.js                     # system 字段捕获与覆写（string / blocks 双形态）
 src/settings.js                          # 配置归一化、默认值与原子写盘
